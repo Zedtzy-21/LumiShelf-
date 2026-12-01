@@ -9,10 +9,9 @@
 
 **LumiShelf** is a full-stack digital e-library available on both the **Web** and **Android**. Built around a single centralized **Node.js/Express REST API** and **Supabase PostgreSQL** database, LumiShelf lets readers browse 260+ classic books, read Chapter 1 directly in-app, sync their saved library across devices, and ask **Lumi AI** (powered by **Google Gemini**) for real-time, catalog-grounded book recommendations.
 
-**Live Web App:** https://your-lumishelf-url.wasmer.app
-## Author
-   Built by **Lina, Lauren Sidney M.** - [GitHub](https://github.com/yourusername) • [LinkedIn](https://linkedin.com/in/yourprofile)
-
+**Live Web App:** https://lumishelf-web.wasmer.app
+## Authorgit commit -m "docs: update README.md"
+   Built by **Lina, Lauren Sidney M.** - [GitHub](https://github.com/Zedtzy-21) • [LinkedIn](https://linkedin.com/in/sidney-lina-039b29282)
 ---
 
 ## Why I Built LumiShelf (Engineering Highlights)
