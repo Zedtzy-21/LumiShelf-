@@ -140,18 +140,16 @@ Create local `.env` files using the templates below (never commit real API keys 
 
 **`backend/.env`**
 ```env
-PORT=3001
+PORT=5000
 SUPABASE_URL=https://your-project-id.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
-GEMINI_API_KEY=your-google-gemini-api-key
-ADMIN_EMAILS=admin@example.com
+ADMIN_EMAILS=sidneylina444@gmail.com
 ```
 
 **`web/.env`**
 ```env
-VITE_API_URL=http://localhost:3001
-VITE_SUPABASE_URL=https://your-project-id.supabase.co
-VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
+VITE_API_URL=https://lumishelf-api.wasmer.app
+VITE_SUPABASE_URL=https://uvojfwiexmqtrsarlbyb.supabase.co
+VITE_SUPABASE_ANON_KEY=sb_publishable_LFN8iVsq8ucCpdPRUAeiTw_68-7p1i2Get-Content .\.env.production
 ```
 
 ### 2. Run Backend & Web Locally
