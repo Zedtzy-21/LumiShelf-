@@ -14,3 +14,16 @@ build/
 # OS & Editor files
 .DS_Store
 Thumbs.db
+.env.*
+!.env.example
+web/dist/
+backend/dist/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.ps1

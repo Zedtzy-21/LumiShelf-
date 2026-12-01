@@ -1,6 +1,6 @@
 import { supabase } from './Services/supabaseClient'
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+const API_URL = import.meta.env.VITE_API_URL || 'https://lumishelf-api.wasmer.app'
 
 // Guests have no account, so each browser gets a permanent random ID.
 export function getDeviceId() {

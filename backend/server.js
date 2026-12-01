@@ -1,4 +1,4 @@
-import express from 'express';
+﻿import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
@@ -239,7 +239,7 @@ app.delete('/api/favorites/:bookId', requireUser, async (req, res) => {
 });
 
 
-// ---------- Book preview: free Chapter 1 glimpse ----------
+// Book Preview: Free Chapter 1 Glimpse
 const BROWSER_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
   'Accept': 'text/plain,text/html;q=0.9,*/*;q=0.8',
@@ -510,7 +510,6 @@ app.get('/api/books/:id/preview', async (req, res) => {
 });
 // RELIABLE MULTI-MIRROR BOOK READER
 // GET /api/books/:id/read
-// ============================================================================
 
 // In-memory cache for recently opened books. This is a performance cache only;
 // the durable excerpt cache remains in the Supabase books.preview_text column.
@@ -730,7 +729,7 @@ app.get('/api/books/:id/read', async (req, res) => {
   }
 });
 
-// ================= Role-based download quotas + admin API =================
+// Role Based Download Quotas + Admin API
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
@@ -891,7 +890,7 @@ app.post('/api/books/:id/download', downloadRateLimiter, async (req, res) => {
 });
 
 
-// ================= ADMIN API =================
+// Admin API
 
 async function requireAdmin(req, res, next) {
   if (!req.user) {
@@ -1162,7 +1161,6 @@ app.delete('/api/admin/books/:id', requireAdmin, async (req, res) => {
 
 // LUMI AI — FAST AGENTIC ASSISTANT + ONE-STEP AUTO-SAVE
 // Shared endpoint for the React web app and Android application.
-// ============================================================================
 
 /** Lazily initialize Gemini so other API routes can start without an API key. */
 let lumiAiClient;
@@ -1546,9 +1544,7 @@ app.get('/api/ai/health', (req, res) => {
 });
 
 
-// ============================================================================
 // AI HEALTH ENDPOINT
-// ============================================================================
 app.get('/api/ai/health', (req, res) => {
   const cleanKey = (process.env.GEMINI_API_KEY || '')
     .replace(/^['"]|['"]$/g, '')
@@ -1562,9 +1558,7 @@ app.get('/api/ai/health', (req, res) => {
 });
 
 
-// ============================================================================
 // SHARED AGENTIC AI ENDPOINT FOR REACT WEB AND ANDROID
-// ============================================================================
 
 // Models are tried in order; the first one that works is remembered.
 const LUMI_MODELS = [
@@ -1589,9 +1583,7 @@ const MODEL_UNAVAILABLE =
   /not found|404|permission|403|no longer available|not supported|has not been used/i;
 
 
-// ============================================================================
 // GEMINI MODEL GENERATION WITH AUTOMATIC FALLBACK
-// ============================================================================
 async function lumiGenerate(ai, contents, withTools = true) {
   let lastErr;
 
@@ -1636,9 +1628,7 @@ async function lumiGenerate(ai, contents, withTools = true) {
 }
 
 
-// ============================================================================
 // LUMI AI CHAT ROUTE
-// ============================================================================
 app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
   const startedAt = Date.now();
 
@@ -1692,9 +1682,7 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
 
     const MAX_AGENT_STEPS = 4;
 
-    // ========================================================================
     // AGENT TOOL-CALLING LOOP
-    // ========================================================================
     for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
       const response = await lumiGenerate(ai, contents);
       const functionCalls = response.functionCalls || [];
@@ -1746,9 +1734,7 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
       });
     }
 
-    // ========================================================================
     // FINAL RESPONSE AFTER TOOL EXECUTION
-    // ========================================================================
     if (!finalText && endedOnToolCall) {
       const wrapUp = await lumiGenerate(ai, contents, false);
       finalText = String(wrapUp.text || '').trim();
@@ -1792,9 +1778,7 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
 });
 
 
-// ============================================================================
 // START LUMISHELF BACKEND SERVER
-// ============================================================================
 app.listen(PORT, () => {
   console.log(`LumiShelf Backend running on http://localhost:${PORT}`);
   console.log('Lumi AI Agent ready: GET /api/ai/health & POST /api/ai/chat');
@@ -1803,9 +1787,7 @@ app.listen(PORT, () => {
 });
 
  
-// ============================================================================
 // START LUMISHELF BACKEND SERVER
-// ============================================================================
 app.listen(PORT, () => {
   console.log(`LumiShelf Backend running on http://localhost:${PORT}`);
   console.log('Lumi AI Agent ready: GET /api/ai/health & POST /api/ai/chat');

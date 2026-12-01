@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Menu, X, Home, BookOpen, Heart, Download, Shield, Search, Sparkles,
   Sun, Moon, ChevronDown, LogOut, LogIn, ArrowRight, Clock, Flame,
@@ -9,9 +9,7 @@ import {
 import { supabase } from './Services/supabaseClient'
 import AuthScreen from './Pages/AuthScreen' // NEW
 
-// ============================================================================
 // 0. ROOT ERROR BOUNDARY — SHOWS A RECOVERABLE ERROR INSTEAD OF A BLANK PAGE
-// ============================================================================
 class LumiErrorBoundary extends React.Component {
   constructor(props) {
     super(props)
@@ -59,10 +57,8 @@ class LumiErrorBoundary extends React.Component {
   }
 }
 
-// ============================================================================
 // 1. API, SESSION AND DEVICE CONFIGURATION
-// ============================================================================
-const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '')
+const API_BASE_URL = (`${import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://lumishelf-api.wasmer.app' : 'http://localhost:5000')}`).replace(/\/$/, '')
 const MAX_DOWNLOAD_HISTORY = 25 // NEW: keeps localStorage small
 
 function getOrCreateDeviceId() {
@@ -165,9 +161,7 @@ function EditName({ name, onSave, isDark, compact = false }) {
   )
 }
 
-// ============================================================================
 // 2. GLOBAL UI POLISH STYLES
-// ============================================================================
 function LumiGlobalStyles({ isDark }) {
   return (
     <style>{`
@@ -179,9 +173,7 @@ function LumiGlobalStyles({ isDark }) {
   )
 }
 
-// ============================================================================
 // 3. BOOK COVER THUMBNAIL WITH GUTENBERG AND INITIALS FALLBACK
-// ============================================================================
 function BookCoverThumbnail({ book, size = 'card' }) {
   const [fallbackStep, setFallbackStep] = useState(0)
   useEffect(() => setFallbackStep(0), [book?.cover_url, book?.gutenberg_id, book?.title])
@@ -226,9 +218,7 @@ function BookCoverThumbnail({ book, size = 'card' }) {
   )
 }
 
-// ============================================================================
 // 4. DOWNLOAD BANNER — AUTO DISMISS AFTER 30 SECONDS
-// ============================================================================
 function DownloadReadyBanner({ readyBook, onOpenFile, onDismiss, isDark }) {
   useEffect(() => {
     if (!readyBook) return undefined
@@ -249,9 +239,7 @@ function DownloadReadyBanner({ readyBook, onOpenFile, onDismiss, isDark }) {
   )
 }
 
-// ============================================================================
 // 5. IN-APP READER — CHAPTER 1, JUSTIFIED TEXT, CONTINUE-READING PERSISTENCE
-// ============================================================================
 const isHeadingLine = (p) =>
   p.length < 80 &&
   (/^(chapter|book|part|letter|stave|canto)\b/i.test(p) || (p === p.toUpperCase() && /[A-Z]/.test(p)))
@@ -343,9 +331,7 @@ function InAppReaderModal({ book, apiBaseUrl, onClose, onDownload, isDark }) { /
   )
 }
 
-// ============================================================================
 // 6. BOOK DETAILS MODAL — READ, SAVE AND DOWNLOAD ACTIONS
-// ============================================================================
 function BookDetailModal({ book, isFavorite, onToggleFavorite, onReadBook, onDownloadBook, onClose, isDark }) {
   useEffect(() => {
     if (!book) return undefined
@@ -377,9 +363,7 @@ function BookDetailModal({ book, isFavorite, onToggleFavorite, onReadBook, onDow
   )
 }
 
-// ============================================================================
 // 7. LUMI AI WIDGET — SAME BACKEND ENDPOINT FOR WEB AND ANDROID
-// ============================================================================
 const TOOL_BADGE_MAP = {
   search_books: { label: 'Searched Catalog', Icon: Search },
   get_book_details: { label: 'Read Book Details', Icon: BookOpen },
@@ -464,9 +448,7 @@ function LumiAiWidget({ isOpen, setIsOpen, session, apiBaseUrl, onLibraryUpdated
   )
 }
 
-// ============================================================================
 // 8. ADMIN PANEL — BOOK MANAGEMENT WITH AUTHORIZED CRUD ACTIONS
-// ============================================================================
 function AdminPanelView({ books = [], session, apiBaseUrl, onBooksChanged, showToast, isDark }) {
   const safeAdminBooks = useMemo(() => (Array.isArray(books) ? books.filter(Boolean) : []), [books])
   const [adminSearch, setAdminSearch] = useState('')
@@ -585,9 +567,7 @@ function AdminPanelView({ books = [], session, apiBaseUrl, onBooksChanged, showT
   )
 }
 
-// ============================================================================
 // 9. MAIN LUMISHELF APPLICATION
-// ============================================================================
 function LumiShelfApp() {
   const [activePage, setActivePage] = useState('home')
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -957,9 +937,7 @@ function LumiShelfApp() {
   )
 }
 
-// ============================================================================
 // ROOT APP EXPORT — WRAPS THE APPLICATION WITH THE ERROR BOUNDARY
-// ============================================================================
 export function App() {
   return (
     <LumiErrorBoundary>

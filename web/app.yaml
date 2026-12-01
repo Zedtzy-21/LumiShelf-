@@ -1,0 +1,23 @@
+kind: wasmer.io/App.v0
+name: lumishelf-web
+owner: sidneylina444
+package: .
+app_id: da_neGIvtaUgooA
+annotations:
+  anybuild.run/config:
+    edgejs_enable: true
+    edgejs_precompile: true
+    name: out
+    node_build_command: npm run build
+    node_framework: vite
+    node_install_inputs:
+    - package.json
+    node_package_manager: npm
+    node_package_name: lumishelf-web
+    node_remove_native_binaries: true
+    node_server: node
+    npm_version: '11'
+    static_dir: dist
+  anybuild.run/provider: node-static
+  anybuild.run/version: 0.33.3
+  wasmer.io/version: 7.5.0

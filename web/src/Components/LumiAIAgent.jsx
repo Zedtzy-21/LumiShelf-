@@ -34,7 +34,7 @@ const STARTER_PROMPTS = [
  */
 export default function LumiAiWidget({
   session = null,
-  apiBaseUrl = 'http://localhost:5000',
+  apiBaseUrl = `${import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://lumishelf-api.wasmer.app' : 'http://localhost:5000')}`,
   onLibraryUpdated,
   onOpenAuth
 }) {
