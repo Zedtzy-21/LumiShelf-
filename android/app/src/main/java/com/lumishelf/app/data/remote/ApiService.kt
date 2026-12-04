@@ -1,5 +1,6 @@
 ﻿package com.lumishelf.app.data.remote
 
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.*
 
@@ -57,6 +58,13 @@ interface SupabaseAuthApi {
   @Query("grant_type") grantType: String = "password",
   @Body body: SupabaseAuthRequest
  ): Response<SupabaseAuthResponse>
+
+ @Headers("Content-Type: application/json")
+ @POST("auth/v1/recover")
+ suspend fun recoverPassword(
+  @Header("apikey") apiKey: String,
+  @Body body: SupabaseRecoveryRequest
+ ): Response<ResponseBody>
 
  @POST("auth/v1/logout")
  suspend fun logout(

@@ -46,6 +46,14 @@ class SupabaseAuthRepository(
         session
     }
 
+    suspend fun recoverPassword(email: String): Result<Unit> = runCatching {
+        val cleanEmail = email.trim().lowercase()
+        val response = authApi.recoverPassword(anonKey, SupabaseRecoveryRequest(cleanEmail))
+        if (!response.isSuccessful) {
+            throw IllegalStateException(parseError(response.errorBody()?.string(), response.code()))
+        }
+    }
+
     suspend fun logout(): Result<Unit> = runCatching {
         val token = sessions.current().accessToken
         if (!token.isNullOrBlank()) {

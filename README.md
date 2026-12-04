@@ -1,194 +1,146 @@
-# LumiShelf - Cross-Platform Digital E-Library & AI Research Assistant
+# LumiShelf
 
-![Web](https://img.shields.io/badge/Web-React%20%2B%20Vite%20%2B%20Tailwind-0B0F1E?style=flat-square)
-![Android](https://img.shields.io/badge/Android-Kotlin%20%2B%20Jetpack%20Compose-2563EB?style=flat-square)
-![Backend](https://img.shields.io/badge/Backend-Node.js%20%2B%20Express%205-16A34A?style=flat-square)
-![Database](https://img.shields.io/badge/Database-Supabase%20PostgreSQL-059669?style=flat-square)
-![AI](https://img.shields.io/badge/AI-Google%20Gemini%20Function%20Calling-D97706?style=flat-square)
-![DevOps](https://img.shields.io/badge/DevOps-Docker%20%7C%20GitHub%20Actions%20%7C%20Wasmer-7C3AED?style=flat-square)
+![Web](https://img.shields.io/badge/Web-React%20%2B%20Vite-0B0F1E?style=flat-square)
+![Android](https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-2563EB?style=flat-square)
+![API](https://img.shields.io/badge/API-Node.js%20%2B%20Express-16A34A?style=flat-square)
+![Database](https://img.shields.io/badge/Database-Supabase%20%2B%20PostgreSQL-059669?style=flat-square)
+![AI](https://img.shields.io/badge/AI-Google%20Gemini-D97706?style=flat-square)
 
-**LumiShelf** is a full-stack digital e-library available on both the **Web** and **Android**. Built around a single centralized **Node.js/Express REST API** and **Supabase PostgreSQL** database, LumiShelf lets readers browse 260+ classic books, read Chapter 1 directly in-app, sync their saved library across devices, and ask **Lumi AI** (powered by **Google Gemini**) for real-time, catalog-grounded book recommendations.
+**LumiShelf is a reader-first digital library for discovering public-domain literature.** Its React web app and Kotlin Android app share an Express API and Supabase database. Readers can explore the catalog, preview Chapter 1, keep a synced library, and ask Lumi AI for recommendations grounded in catalog data.
 
-**Live Web App:** https://lumishelf-web.wasmer.app
-## Authorgit commit -m "docs: update README.md"
-   Built by **Lina, Lauren Sidney M.** - [GitHub](https://github.com/Zedtzy-21) • [LinkedIn](https://linkedin.com/in/sidney-lina-039b29282)
----
+**Live web app:** [lumishelf-web.wasmer.app](https://lumishelf-web.wasmer.app)
 
-## Why I Built LumiShelf (Engineering Highlights)
+## Highlights
 
-* **Single Source of Truth Across Web & Mobile:** Both the React web app and the native Kotlin Android app connect to the same cloud backend and PostgreSQL database—updates made in the Admin Dashboard appear immediately on Android without rebuilding the APK.
-* **Hallucination-Free AI Assistant:** Instead of letting the AI invent fake book titles, **Lumi AI** uses **Google Gemini Function Calling** (`search_books`, `get_book_details`, `save_favorite`) to query our live PostgreSQL database before answering.
-* **Backend-Enforced Security & Quotas:** API keys (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) remain strictly on the server, while download limits (**5** for Guests, **10** for Registered Readers, **Unlimited** for Admins) are enforced server-side.
-* **Resilient Multi-Mirror Reader:** Automatically rotates across public-domain Project Gutenberg mirrors, strips licensing headers, and caches extracted chapter text in PostgreSQL for fast subsequent reads.
+### For readers
+- Search, filter by genre, and sort the live catalog by popularity, publication date, or title.
+- Preview Chapter 1 in an adjustable, theme-aware reading view and resume the last opened title.
+- Save favorites to a personal library that syncs to a signed-in account.
+- Get catalog-grounded recommendations and confirm before saving a suggested book.
+- Browse as a guest; account sign-in unlocks cross-device favorites and reading progress.
 
----
+### For administrators
+- Create, edit, and remove catalog entries through authenticated admin tools.
+- Manage book descriptions, optional publication years, popularity, and edition links.
+- Role checks and download quotas are enforced by the API; direct database access is protected by RLS.
 
-## System Architecture
-
-```text
-+-----------------------------------+     +-----------------------------------+
-|        WEB CLIENT (React)         |     |     ANDROID APP (Kotlin/Compose)  |
-|   Vite • Tailwind CSS • Wasmer    |     |  Jetpack Compose • Retrofit • Coil|
-+-----------------+-----------------+     +-----------------+-----------------+
-                  |                                         |
-                  +--------------------+--------------------+
-                                       | HTTPS / JSON REST API
-                                       | Headers: Authorization | x-device-id
-                                       v
-                  +-----------------------------------------+
-                  |      SHARED BACKEND (Node.js/Express)   |
-                  |  • JWT & Device UUID Auth Middleware    |
-                  |  • Server-Side Download Quota Guard     |
-                  |  • Multi-Mirror Chapter Text Extractor  |
-                  |  • Lumi AI Function-Calling Orchestrator|
-                  +--------------------+--------------------+
-                                       |
-                 +---------------------+---------------------+
-                 |                                           |
-                 v                                           v
-+---------------------------------+         +---------------------------------+
-|   SUPABASE (PostgreSQL & Auth)  |         |   EXTERNAL CLOUD INTEGRATIONS   |
-|  • books & categories (260+)    |         |  • Google Gemini AI API         |
-|  • favorites (Cloud Sync)       |         |    (Grounded Catalog Search)    |
-|  • download_logs (Quota Audit)  |         |  • Project Gutenberg & PGLAF    |
-|  • Row-Level Security (RLS)     |         |    Public Domain Mirrors        |
-+---------------------------------+         +---------------------------------+
-```
-
----
-
-## Tech Stack
-
-| Layer | Technologies |
-| :--- | :--- |
-| **Web Frontend** | React 19, Vite, Tailwind CSS, Lucide Icons, Supabase JS Client |
-| **Android Mobile** | Kotlin, Jetpack Compose (Material 3), Retrofit 2, OkHttp 4, Coil, DataStore, Android `DownloadManager` |
-| **Backend API** | Node.js, Express 5, `@supabase/supabase-js`, `@google/genai`, CORS, Dotenv |
-| **Database & Auth** | Supabase PostgreSQL, Supabase Auth (JWT), Row-Level Security (RLS) |
-| **DevOps & Testing** | Docker, Docker Compose, GitHub Actions CI, Wasmer Edge, JUnit + MockWebServer |
-
----
-
-## Project Structure
+## Architecture
 
 ```text
-LumiShelf/
-├── web/                                      # React + Vite Web Application
-│   ├── src/
-│   │   ├── components/                       # BookCoverThumbnail, ReaderModal, LumiChat
-│   │   ├── services/api.js                   # Centralized REST client (JWT & x-device-id)
-│   │   └── App.jsx                           # Main catalog, Admin CRUD, Dark/Light themes
-│   └── package.json
-├── backend/                                  # Shared Node.js + Express REST API
-│   ├── server.js                             # REST routes, quota guard, Gemini AI tools
-│   ├── Dockerfile                            # Production container definition
-│   └── package.json
-├── android/                                  # Native Android App (Kotlin + Jetpack Compose)
-│   └── app/
-│       ├── build.gradle.kts                  # Dependencies & Android SDK configuration
-│       └── src/
-│           ├── main/
-│           │   ├── AndroidManifest.xml       # App permissions & LumiShelf launcher icon
-│           │   ├── java/com/lumishelf/app/
-│           │   │   ├── data/local/           # DataStore SessionStore, ThemeStore, DeviceId
-│           │   │   ├── data/remote/          # LumiApi, ApiModels, DownloadCoordinator
-│           │   │   └── ui/screens/           # LumiShelfApp.kt (Compose UI, Reader, AI)
-│           │   └── res/                      # Drawables, mipmaps, adaptive theme values
-│           └── test/java/com/lumishelf/app/
-│               └── data/remote/ApiContractTest.kt  # JUnit + MockWebServer API tests
-├── .github/workflows/                        # Automated CI build & test workflows
-├── docker-compose.yml                        # Multi-container orchestration
-└── README.md
+ React / Vite Web App              Kotlin / Compose Android
+         |                                      |
+         +--------------- HTTPS ----------------+
+                            |
+                 Node.js / Express API
+                 - JWT verification and RBAC
+                 - Catalog, favorites, and reading progress
+                 - Rate limits and CORS policy
+                 - Chapter preview and Lumi AI
+                    /                 \
+       Supabase Auth + PostgreSQL     Gemini API
+       (RLS-protected catalog/data)   (catalog-grounded AI)
 ```
 
----
+## Technology
 
-## Role-Based Access Control (3 User Tiers)
+| Area | Stack |
+| --- | --- |
+| Web | React, Vite, Tailwind CSS, Lucide, Supabase JS |
+| Android | Kotlin, Jetpack Compose, Retrofit, OkHttp |
+| API | Node.js, Express, Supabase JS, Google GenAI SDK |
+| Data and identity | Supabase PostgreSQL, Supabase Auth, Row-Level Security |
+| Deployment | Wasmer, Docker / Docker Compose |
 
-All permissions and download quotas are enforced on the backend API:
+## Repository layout
 
-| Role | How User Is Identified | Download Limit | Features Unlocked |
-| :--- | :--- | :--- | :--- |
-| **Guest** | Anonymous `x-device-id` UUID | **5 Downloads** | Browse 260+ books, read Chapter 1 in-app, chat with Lumi AI, download up to 5 books |
-| **Registered Reader** | Supabase Auth `Bearer <JWT>` | **10 Downloads** | All Guest features + **10-book quota** + **Cloud Favorites Sync** across Web & Android |
-| **Administrator** | Verified Admin Email + `Bearer <JWT>` | **Unlimited** | All Reader features + **Unlimited downloads** + **Admin Catalog CRUD** (Add, Edit, Delete) |
+```text
+web/                         React and Vite application
+  src/App.jsx                Catalog, reader, AI chat, and admin UI
+backend/server.js            Shared REST API
+backend/migrations/          API-related database migrations
+supabase/migrations/         Supabase SQL migrations
+android/                     Kotlin Android application
+```
 
----
+## Local development
 
-## RESTful API Endpoints
+### Requirements
+- Node.js 20 or newer and npm
+- A Supabase project with the LumiShelf schema
+- A Gemini API key for Lumi AI (optional for non-AI API routes)
 
-| Method | Endpoint | Auth / Headers | What It Does |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | Public | Checks API server and PostgreSQL database status |
-| `GET` | `/api/books` | Public | Fetches the book catalog with category metadata and search filters |
-| `GET` | `/api/categories` | Public | Lists all literary categories |
-| `GET` | `/api/books/:id/read` | Public | Fetches, cleans, caches, and returns Chapter 1 preview text |
-| `POST` | `/api/books/:id/download` | `x-device-id` or `Bearer <JWT>` | Checks quota (`5` / `10` / `∞`), logs download, and returns file URL (`403` at limit) |
-| `GET` | `/api/quota` | `x-device-id` or `Bearer <JWT>` | Returns current download usage and tier limit |
-| `GET` | `/api/favorites` | `Bearer <JWT>` | Loads cloud-synced favorite books for the signed-in user |
-| `POST` | `/api/favorites` | `Bearer <JWT>` | Saves a book to the user's cloud Favorites |
-| `DELETE` | `/api/favorites/:bookId` | `Bearer <JWT>` | Removes a book from the user's cloud Favorites |
-| `POST` | `/api/ai/chat` | `x-device-id` or `Bearer <JWT>` | Runs Google Gemini grounded tool-calling and returns AI recommendations |
-| `POST/PUT/DELETE` | `/api/admin/books` | `Bearer <Admin JWT>` | Admin-only endpoints to create, update, or delete books |
+### Environment
 
----
+Create `backend/.env` locally:
 
-## Getting Started (Local Setup, Docker & Android APK)
-
-### 1. Environment Variables
-Create local `.env` files using the templates below (never commit real API keys to GitHub):
-
-**`backend/.env`**
 ```env
-PORT=5000
-SUPABASE_URL=https://your-project-id.supabase.co
-ADMIN_EMAILS=sidneylina444@gmail.com
+PORT=3001
+SUPABASE_URL=https://YOUR_PROJECT_ID.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVER_ONLY_SERVICE_ROLE_KEY
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+ADMIN_EMAILS=admin@example.com
+FRONTEND_URL=http://localhost:5173
 ```
 
-**`web/.env`**
+Set the production API URL in Wasmer build variables or `web/.env`:
+
 ```env
 VITE_API_URL=https://lumishelf-api.wasmer.app
-VITE_SUPABASE_URL=https://uvojfwiexmqtrsarlbyb.supabase.co
-VITE_SUPABASE_ANON_KEY=sb_publishable_LFN8iVsq8ucCpdPRUAeiTw_68-7p1i2Get-Content .\.env.production
 ```
 
-### 2. Run Backend & Web Locally
-```bash
-# Terminal 1 — Start Backend API
+For local development, create `web/.env.development.local`:
+
+```env
+VITE_API_URL=http://localhost:3001
+VITE_SUPABASE_URL=https://YOUR_PROJECT_ID.supabase.co
+VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY
+```
+
+Never expose the service-role key or Gemini key in the web app, and do not commit real `.env` files.
+
+### Apply database migrations
+
+Apply migrations in order using the Supabase SQL Editor or your migration workflow:
+
+1. [`backend/migrations/20261202_book_publication_metadata.sql`](./backend/migrations/20261202_book_publication_metadata.sql) adds optional publication metadata and descriptions.
+2. [`supabase/migrations/20261203_rls_and_reading_progress.sql`](./supabase/migrations/20261203_rls_and_reading_progress.sql) enables row-level policies and creates the user-scoped reading progress table.
+
+The admin RLS policy recognizes `profiles.role = 'admin'` and the authenticated JWT `app_metadata.role = 'admin'`. The API also supports the server-side `ADMIN_EMAILS` allowlist for API-mediated admin actions.
+
+### Start the applications
+
+In separate terminals:
+
+```powershell
 cd backend
 npm install
 npm start
+```
 
-# Terminal 2 — Start React Web App
+```powershell
 cd web
 npm install
 npm run dev
 ```
 
-### 3. Run with Docker
-```bash
-docker compose up --build
+The API listens on port `5000` by default; Vite runs on port `5173`.
+
+### Checks
+
+```powershell
+cd backend
+node --check server.js
+cd ..\web
+npm run lint
+npm run build
 ```
 
-### 4. Build & Install the Android APK
-```bash
-cd android
-./gradlew assembleDebug
-```
-* Installable APK output: `android/app/build/outputs/apk/debug/app-debug.apk`
-* Supports **Android 8.0 (API 26)** through **Android 16 (API 36)** with both Dark Mode and High-Contrast Light Mode.
+## Deployment
 
----
+1. Apply the database migrations to the production Supabase project.
+2. Configure backend secrets (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`) and `FRONTEND_URL` in the deployment platform; keep the service-role key server-only.
+3. Configure the web build with `VITE_API_URL`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY`.
+4. Deploy the API and web client to their Wasmer services. Set `FRONTEND_URL` to the exact deployed web origin; the API additionally allows LumiShelf Wasmer origins and local Vite development.
+5. Verify `GET /api/health`, catalog loading, sign-in, favorites, reader progress, and admin authorization after deployment.
 
-## Software QA & Automated Testing
-
-| Test ID | Area Tested | Verification Scenario | Result |
-| :--- | :--- | :--- | :--- |
-| **QA-01** | API & Database Health | `GET /api/health` and `GET /api/books` live requests | **Passed** (`200 OK`, 260+ books) |
-| **QA-02** | Guest Quota Enforcement | Trigger 6 downloads using the same `x-device-id` header | **Passed** (1–5 succeed; 6th returns `403`) |
-| **QA-03** | Reader Tier Upgrade | Sign in with Supabase JWT and check `/api/quota` | **Passed** (Limit upgrades to 10) |
-| **QA-04** | Cross-Device Sync | Save a favorite on Web and refresh Library tab on Android | **Passed** (Instant cloud sync) |
-| **QA-05** | Admin RBAC & Live Sync | Add/edit book as Admin; block non-admin calls to `/api/admin/*` | **Passed** (Live on Web & Android) |
-| **QA-06** | Lumi AI Tool-Calling | Ask Lumi AI to find a book and save it to Favorites | **Passed** (Grounded DB execution) |
-| **QA-07** | Android Unit Tests | Run `./gradlew testDebugUnitTest` (`ApiContractTest.kt`) | **Passed** (JUnit + `MockWebServer`) |
-| **QA-08** | GitHub Actions CI | Push commits to `main` branch | **Passed** (Green CI checks) |
+The backend also supports Docker Compose for local or container-based deployments (`docker compose up --build`).

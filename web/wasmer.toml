@@ -1,0 +1,10 @@
+[package]
+name = "lumishelf-web"
+version = "0.1.0"
+description = "LumiShelf Web Application"
+
+[dependencies]
+"wasmer/static-web-server" = "1"
+
+[fs]
+public = "dist"

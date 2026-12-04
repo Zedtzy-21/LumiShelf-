@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -281,6 +282,7 @@ private fun WelcomeScreen(vm: MainViewModel) {
     var register by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
     val busy by vm.busy.collectAsStateWithLifecycle()
 
@@ -383,7 +385,16 @@ private fun WelcomeScreen(vm: MainViewModel) {
                         label = { Text("Password", fontFamily = LumiFont) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    tint = c.textMuted
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = c.accent,
@@ -394,6 +405,27 @@ private fun WelcomeScreen(vm: MainViewModel) {
                             unfocusedLabelColor = c.textMuted
                         )
                     )
+                    if (!register) {
+                        TextButton(
+                            onClick = {
+                                localError = if (!email.contains("@")) {
+                                    "Enter your registered email address to reset your password."
+                                } else {
+                                    null
+                                }
+                                if (localError == null) vm.recoverPassword(email)
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text(
+                                "Forgot Password?",
+                                color = c.accentText,
+                                fontFamily = LumiFont,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                     localError?.let {
                         Text(
                             it,
@@ -1263,17 +1295,24 @@ private fun BookDetailDialog(book: BookDto, vm: MainViewModel, onDismiss: () -> 
                         onClick = { vm.openReader(book) },
                         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
                         shape = CircleShape,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(Icons.Default.MenuBook, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Read Now", fontFamily = LumiFont, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Read Now",
+                            fontFamily = LumiFont,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OutlinedButton(
                         onClick = { vm.download(book) },
                         border = BorderStroke(1.5.dp, c.accent),
                         shape = CircleShape,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(Icons.Default.OpenInBrowser, null, tint = c.accentText, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -1553,9 +1592,10 @@ private fun AiScreen(vm: MainViewModel) {
 
             val last = messages.lastOrNull { it.role == "assistant" }
             if (last != null) {
-                val matches = books.filter { !it.title.isNullOrBlank() && last.text.contains(it.title!!, true) }
-                    .distinctBy { it.cleanId }
-                    .take(4)
+                val matches = last.books.takeIf { it.isNotEmpty() }
+                    ?: books.filter { !it.title.isNullOrBlank() && last.text.contains(it.title!!, true) }
+                        .distinctBy { it.cleanId }
+                        .take(4)
                 items(matches) { b ->
                     Card(
                         onClick = { vm.selectBook(b) },
@@ -1563,10 +1603,26 @@ private fun AiScreen(vm: MainViewModel) {
                         border = BorderStroke(1.dp, c.border),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(b.title ?: "Book", Modifier.weight(1f), color = c.textPrimary, fontFamily = LumiFont, fontWeight = FontWeight.Bold)
-                            TextButton(onClick = { vm.openReader(b) }) { Text("Read", color = c.accentText, fontFamily = LumiFont, fontWeight = FontWeight.Bold) }
-                            TextButton(onClick = { vm.toggleFavorite(b) }) { Text("Save", color = c.accentText, fontFamily = LumiFont, fontWeight = FontWeight.Bold) }
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(b.title ?: "Book", color = c.textPrimary, fontFamily = LumiFont, fontWeight = FontWeight.Bold)
+                            Text(b.author ?: "Unknown author", color = c.textMuted, fontFamily = LumiFont, fontSize = 12.sp)
+                            Text(
+                                b.synopsis,
+                                color = c.textMuted,
+                                fontFamily = LumiFont,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { vm.openReader(b) }) { Text("Read", color = c.accentText, fontFamily = LumiFont, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { vm.toggleFavorite(b) }) { Text("Save", color = c.accentText, fontFamily = LumiFont, fontWeight = FontWeight.Bold) }
+                            }
                         }
                     }
                 }
@@ -1596,6 +1652,7 @@ private fun AiScreen(vm: MainViewModel) {
 @Composable
 private fun AccountScreen(vm: MainViewModel) {
     val c = LocalLumiColors.current
+    val errorColor = MaterialTheme.colorScheme.error
     val session by vm.session.collectAsStateWithLifecycle()
     val id by vm.deviceId.collectAsStateWithLifecycle()
     val quota by vm.quota.collectAsStateWithLifecycle()
@@ -1715,10 +1772,10 @@ private fun AccountScreen(vm: MainViewModel) {
                 onClick = vm::logout,
                 enabled = !busy,
                 shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                border = BorderStroke(1.dp, errorColor),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
-                Text("Sign Out", fontFamily = LumiFont, color = MaterialTheme.colorScheme.error)
+                Text("Sign Out", fontFamily = LumiFont, color = errorColor)
             }
         } else {
             OutlinedButton(

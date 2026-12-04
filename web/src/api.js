@@ -1,6 +1,30 @@
 import { supabase } from './Services/supabaseClient'
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://lumishelf-api.wasmer.app'
+const PRODUCTION_API_URL = 'https://lumishelf-api.wasmer.app'
+
+function normalizeApiUrl(value, allowedProtocols) {
+  try {
+    const url = new URL(value)
+    if (!allowedProtocols.includes(url.protocol) || url.username || url.password) return null
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return null
+  }
+}
+
+function resolveApiBaseUrl() {
+  const configuredUrl = String(import.meta.env.VITE_API_URL || '').trim()
+  const hostname = typeof window === 'undefined' ? '' : window.location.hostname.toLowerCase()
+  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1'
+
+  if (isLocalHost) {
+    return normalizeApiUrl(configuredUrl, ['http:', 'https:']) || 'http://localhost:3001'
+  }
+
+  return normalizeApiUrl(configuredUrl, ['https:']) || PRODUCTION_API_URL
+}
+
+export const API_BASE_URL = resolveApiBaseUrl()
 
 // Guests have no account, so each browser gets a permanent random ID.
 export function getDeviceId() {
@@ -23,7 +47,7 @@ async function authHeaders() {
 }
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: { ...(await authHeaders()), ...options.headers },
   })

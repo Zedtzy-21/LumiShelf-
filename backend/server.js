@@ -7,10 +7,30 @@ import { GoogleGenAI, Type } from '@google/genai';
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 3001;
 
 // Disable Express fingerprinting and apply baseline HTTP security headers.
 app.disable('x-powered-by');
+const frontendOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((origin) => {
+    try {
+      return new URL(origin.trim()).origin;
+    } catch {
+      return null;
+    }
+  })
+  .filter(Boolean);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  if (
+    origin === 'http://localhost:5173'
+    || origin === 'https://lumishelf-web.wasmer.app'
+    || frontendOrigins.includes(origin)
+  ) return true;
+  return /^https:\/\/lumishelf(?:-[a-z0-9-]+)?\.wasmer\.app$/i.test(origin);
+}
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -20,8 +40,21 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(cors());
+app.use(cors({
+  origin(origin, callback) {
+    if (isAllowedOrigin(origin)) return callback(null, true);
+    return callback(new Error('CORS origin denied'));
+  },
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-device-id'],
+  optionsSuccessStatus: 204
+}));
 app.use(express.json({ limit: '1mb' }));
+
+function sendInternalError(res, error, context) {
+  console.error(`[${context}]`, error);
+  return res.status(500).json({ error: 'An unexpected server error occurred.' });
+}
 
 /**
  * Lightweight in-memory fixed-window rate limiter.
@@ -77,12 +110,22 @@ const aiChatRateLimiter = createRateLimiter({
   message: 'Lumi AI rate limit reached (25 requests/min). Please wait a moment before asking again.'
 });
 
+const authRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 20,
+  keyPrefix: 'auth',
+  message: 'Too many authentication requests. Please wait before trying again.'
+});
+
 const downloadRateLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 15,
   keyPrefix: 'book_download',
   message: 'Download rate limit reached (15 requests/min). Please wait a moment and try again.'
 });
+
+app.use('/api/ai', aiChatRateLimiter);
+app.use('/api/auth', authRateLimiter);
 
 console.log("Loaded URL:", process.env.SUPABASE_URL);
 console.log("Loaded Key:", process.env.SUPABASE_ANON_KEY ? "EXISTS" : "MISSING");
@@ -124,8 +167,30 @@ app.use(async (req, res, next) => {
 });
 
 // Health Check
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', app: 'LumiShelf API' });
+app.get(['/health', '/api/health'], async (req, res) => {
+  const startedAt = Date.now();
+  const { error } = await supabase
+    .from('books')
+    .select('id', { head: true, count: 'exact' })
+    .limit(1);
+
+  if (error) console.error('[Health Check] Database probe failed:', error.message);
+  const database = error ? 'unavailable' : 'ok';
+  return res.status(error ? 503 : 200).json({
+    status: error ? 'degraded' : 'ok',
+    app: 'LumiShelf API',
+    version: process.env.API_BUILD_VERSION || '2026-12-03.1',
+    routes: {
+      favorites: [
+        'GET /api/favorites',
+        'POST /api/favorites',
+        'POST /api/favorites/:bookId',
+        'DELETE /api/favorites/:bookId'
+      ]
+    },
+    checks: { database },
+    responseTimeMs: Date.now() - startedAt
+  });
 });
 
 // Fetch Categories from Supabase
@@ -139,7 +204,7 @@ app.get('/api/categories', async (req, res) => {
 
     res.json(data);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendInternalError(res, err, 'GET /api/categories');
   }
 });
 
@@ -168,7 +233,7 @@ app.get('/api/books', async (req, res) => {
   const { data, error } = await query;
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'GET /api/books');
   }
 
   res.json(data);
@@ -200,25 +265,128 @@ app.get('/api/favorites', requireUser, async (req, res) => {
     .order('created_at', { ascending: false });
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'GET /api/favorites');
   }
 
-  res.json(data.map((f) => f.books));
+  res.json((data || []).map((favorite) => favorite.books));
 });
 
-app.post('/api/favorites/:bookId', requireUser, async (req, res) => {
+app.get('/api/reading-progress', requireUser, async (req, res) => {
+  const { data: progress, error } = await supabase
+    .from('reading_progress')
+    .select('book_id, last_chapter, progress_percent, updated_at')
+    .eq('user_id', req.user.id)
+    .order('updated_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) return sendInternalError(res, error, 'GET /api/reading-progress');
+  if (!progress) return res.json({ progress: null, book: null });
+
+  const { data: book, error: bookError } = await supabase
+    .from('books')
+    .select('id, title, author, category_id, categories(name, slug), cover_url, gutenberg_id')
+    .eq('id', progress.book_id)
+    .maybeSingle();
+
+  if (bookError) return sendInternalError(res, bookError, 'GET /api/reading-progress book lookup');
+  return res.json({ progress, book });
+});
+
+app.put('/api/reading-progress/:bookId', requireUser, async (req, res) => {
+  const { data: book, error: bookError } = await supabase
+    .from('books')
+    .select('id')
+    .eq('id', req.params.bookId)
+    .maybeSingle();
+
+  if (bookError) {
+    if (bookError.code === '22P02') return res.status(400).json({ error: 'Invalid book id' });
+    return sendInternalError(res, bookError, 'PUT /api/reading-progress book lookup');
+  }
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+
+  const { data, error } = await supabase
+    .from('reading_progress')
+    .upsert({
+      user_id: req.user.id,
+      book_id: book.id,
+      last_chapter: 1,
+      progress_percent: 0,
+      updated_at: new Date().toISOString()
+    }, { onConflict: 'user_id,book_id' })
+    .select('book_id, last_chapter, progress_percent, updated_at')
+    .single();
+
+  if (error) return sendInternalError(res, error, 'PUT /api/reading-progress');
+  return res.json({ progress: data });
+});
+
+app.post('/api/favorites', requireUser, async (req, res) => {
+  const bookId = String(req.body?.book_id || req.body?.bookId || '').trim();
+  if (!bookId) {
+    return res.status(400).json({ error: 'book_id is required' });
+  }
+
+  const { data: book, error: bookError } = await supabase
+    .from('books')
+    .select('id')
+    .eq('id', bookId)
+    .maybeSingle();
+
+  if (bookError) {
+    if (bookError.code === '22P02') return res.status(400).json({ error: 'Invalid book id' });
+    return sendInternalError(res, bookError, 'POST /api/favorites book lookup');
+  }
+  if (!book) {
+    return res.status(404).json({ error: 'Book not found' });
+  }
+
   const { error } = await supabase
     .from('favorites')
     .upsert(
       {
         user_id: req.user.id,
-        book_id: req.params.bookId
+        book_id: book.id
       },
       { onConflict: 'user_id,book_id' }
     );
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'POST /api/favorites');
+  }
+
+  res.json({ saved: true });
+});
+
+app.post('/api/favorites/:bookId', requireUser, async (req, res) => {
+  const bookId = String(req.params.bookId || '').trim();
+  if (!bookId) return res.status(400).json({ error: 'book_id is required' });
+
+  const { data: book, error: bookError } = await supabase
+    .from('books')
+    .select('id')
+    .eq('id', bookId)
+    .maybeSingle();
+
+  if (bookError) {
+    if (bookError.code === '22P02') return res.status(400).json({ error: 'Invalid book id' });
+    return sendInternalError(res, bookError, 'POST /api/favorites/:bookId book lookup');
+  }
+  if (!book) return res.status(404).json({ error: 'Book not found' });
+
+  const { error } = await supabase
+    .from('favorites')
+    .upsert(
+      {
+        user_id: req.user.id,
+        book_id: book.id
+      },
+      { onConflict: 'user_id,book_id' }
+    );
+
+  if (error) {
+    return sendInternalError(res, error, 'POST /api/favorites/:bookId');
   }
 
   res.json({ saved: true });
@@ -232,7 +400,7 @@ app.delete('/api/favorites/:bookId', requireUser, async (req, res) => {
     .eq('book_id', req.params.bookId);
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'DELETE /api/favorites/:bookId');
   }
 
   res.json({ saved: false });
@@ -246,8 +414,7 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9',
 };
 
-const TEXT_SCAN_CHARS = 30000;
-const HTML_SCAN_CHARS = 150000;
+const TEXT_SCAN_CHARS = 300000;
 
 // Streams a file and stops after enough characters
 async function streamHead(url, maxChars, signal) {
@@ -278,70 +445,21 @@ async function streamHead(url, maxChars, signal) {
   return text;
 }
 
-// HTML to clean text
-function htmlToText(html) {
-  const named = {
-    amp: '&',
-    lt: '<',
-    gt: '>',
-    quot: '"',
-    apos: "'",
-    nbsp: ' ',
-    rsquo: '’',
-    lsquo: '‘',
-    rdquo: '”',
-    ldquo: '“',
-    mdash: '—',
-    ndash: '–',
-    hellip: '…'
-  };
-
-  return html
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<\/(?:p|div|h[1-6]|li|tr|blockquote)>|<br\s*\/?>/gi, '\n\n')
-    .replace(/<[^>]*>/g, '')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) =>
-      String.fromCodePoint(parseInt(h, 16))
-    )
-    .replace(/&#(\d+);/g, (_, d) =>
-      String.fromCodePoint(Number(d))
-    )
-    .replace(/&([a-z]+);/gi, (m, n) =>
-      named[n.toLowerCase()] ?? m
-    )
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n');
-}
-
 // Tries each Gutenberg source
 async function fetchBookText(gid) {
   const sources = [
-    {
-      url: `https://gutenberg.pglaf.org/cache/epub/${gid}/pg${gid}.txt`,
-      html: false
-    },
-    {
-      url: `https://www.gutenberg.org/files/${gid}/${gid}-0.txt`,
-      html: false
-    },
-    {
-      url: `https://www.gutenberg.org/cache/epub/${gid}/pg${gid}.txt`,
-      html: false
-    },
-    {
-      url: `https://gutenberg.pglaf.org/cache/epub/${gid}/pg${gid}.html`,
-      html: true
-    },
-    {
-      url: `https://gutenberg.pglaf.org/cache/epub/${gid}/pg${gid}-images.html`,
-      html: true
-    }
+    `https://www.gutenberg.org/cache/epub/${gid}/pg${gid}.txt`,
+    `https://www.gutenberg.org/files/${gid}/${gid}-0.txt`,
+    `https://www.gutenberg.org/files/${gid}/${gid}.txt`,
+    `https://gutenberg.pglaf.org/cache/epub/${gid}/pg${gid}.txt`,
+    `https://gutenberg.pglaf.org/files/${gid}/${gid}-0.txt`,
+    `https://gutenberg.pglaf.org/files/${gid}/${gid}.txt`
   ];
 
   const deadline = AbortSignal.timeout(22000);
   let lastErr = new Error('No source worked');
 
-  for (const s of sources) {
+  for (const url of sources) {
     if (deadline.aborted) break;
 
     try {
@@ -350,13 +468,7 @@ async function fetchBookText(gid) {
         AbortSignal.timeout(8000)
       ]);
 
-      const raw = await streamHead(
-        s.url,
-        s.html ? HTML_SCAN_CHARS : TEXT_SCAN_CHARS,
-        signal
-      );
-
-      const text = s.html ? htmlToText(raw) : raw;
+      const text = await streamHead(url, TEXT_SCAN_CHARS, signal);
 
       if (text.length > 500) return text;
 
@@ -365,7 +477,7 @@ async function fetchBookText(gid) {
       lastErr = err;
 
       console.log(
-        `  preview source failed (${new URL(s.url).host}): ${err.message}`
+        `  preview source failed (${new URL(url).host}): ${err.message}`
       );
     }
   }
@@ -373,7 +485,15 @@ async function fetchBookText(gid) {
   throw lastErr;
 }
 
-function buildPreview(raw) {
+function normalizeChapterParagraphs(text) {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .split(/\n[ \t]*\n+/)
+    .map((paragraph) => paragraph.replace(/[ \t]*\n[ \t]*/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+function extractChapterOne(raw, maxChars = 3000) {
   let text = raw
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n');
@@ -387,45 +507,52 @@ function buildPreview(raw) {
     text = text.slice(marker.index + marker[0].length);
   }
 
-  text = text.replace(/^\s+/, '');
+  const endMarker = text.match(
+    /\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[\s\S]*/i
+  );
+  if (endMarker && typeof endMarker.index === 'number') {
+    text = text.slice(0, endMarker.index);
+  }
+  text = text.trim();
 
-  // Find the actual Chapter 1
-  const CH1 = /^[ \t]*(?:chapter|book|part|letter|stave|canto)[ \t]+(?:1|i|one|the first)\b[^\n]*$/gim;
-  const CH2 = /^[ \t]*(?:chapter|book|part|letter|stave|canto)[ \t]+(?:2|ii|two|the second)\b/im;
+  const chapterOne = /^[ \t]*(?:chapter|book|part|letter|stave|canto)[ \t]+(?:1|i|one|the first)\b[^\n]*$/gim;
+  const nextChapter = /^[ \t]*(?:chapter|book|part|letter|stave|canto)[ \t]+(?:2|ii|two|the second)\b[^\n]*$/im;
 
-  let from = 0;
+  for (const heading of text.matchAll(chapterOne)) {
+    const bodyStart = heading.index + heading[0].length;
+    const remainder = text.slice(bodyStart);
+    const next = nextChapter.exec(remainder);
+    const section = next ? remainder.slice(0, next.index) : remainder;
+    const paragraphs = normalizeChapterParagraphs(section)
+      .filter((paragraph) => paragraph.length >= 80);
+    const candidate = paragraphs.join('\n\n');
+    const sentenceCount = (candidate.match(/[.!?]["'’)]?(?:\s|$)/g) || []).length;
 
-  for (const m of text.matchAll(CH1)) {
-    const after = text.slice(
-      m.index + m[0].length,
-      m.index + m[0].length + 1200
-    );
-
-    if (!CH2.test(after)) {
-      from = m.index;
-      break;
+    // Contents pages repeat chapter headings but have no sustained prose body.
+    if (candidate.length >= 700 && (sentenceCount >= 3 || candidate.length >= 1500)) {
+      return sliceAtParagraph(candidate, maxChars);
     }
   }
 
-  text = text.slice(from).trim();
+  // Some older editions omit a numbered chapter heading; skip front matter and
+  // use the first sustained narrative paragraphs after the Gutenberg marker.
+  const openingParagraphs = normalizeChapterParagraphs(text)
+    .filter((paragraph) => paragraph.length >= 250);
+  const opening = openingParagraphs.join('\n\n');
+  return sliceAtParagraph(opening, maxChars);
+}
 
-  // First 4,500 characters
-  let excerpt = text.slice(0, 4500);
+function sliceAtParagraph(text, maxChars) {
+  if (text.length <= maxChars) return text.trim();
+  const excerpt = text.slice(0, maxChars);
+  const paragraphBreak = excerpt.lastIndexOf('\n\n');
+  return (paragraphBreak > Math.min(1200, maxChars * 0.55)
+    ? excerpt.slice(0, paragraphBreak)
+    : excerpt).trim();
+}
 
-  if (text.length > 4500) {
-    const cut = excerpt.lastIndexOf('\n\n');
-
-    if (cut > 1500) {
-      excerpt = excerpt.slice(0, cut);
-    }
-  }
-
-  // Unwrap hard line breaks
-  return excerpt
-    .split(/\n{2,}/)
-    .map((p) => p.replace(/\s*\n\s*/g, ' ').trim())
-    .filter(Boolean)
-    .join('\n\n');
+function buildPreview(raw) {
+  return extractChapterOne(raw, 3000);
 }
 
 app.get('/api/books/:id/preview', async (req, res) => {
@@ -457,7 +584,15 @@ app.get('/api/books/:id/preview', async (req, res) => {
 
     // Use saved preview if available
     if (book.preview_text?.trim()) {
-      const previewText = book.preview_text;
+      const previewText = extractChapterOne(book.preview_text, 3000)
+        || book.preview_text.trim().slice(0, 3000);
+      if (previewText !== book.preview_text.trim()) {
+        const { error: saveErr } = await supabase
+          .from('books')
+          .update({ preview_text: previewText })
+          .eq('id', book.id);
+        if (saveErr) console.warn('Could not update cleaned preview:', saveErr.message);
+      }
 
       return res.json({
         id: book.id,
@@ -515,6 +650,24 @@ app.get('/api/books/:id/preview', async (req, res) => {
 // the durable excerpt cache remains in the Supabase books.preview_text column.
 const readCache = new Map();
 const READ_CACHE_MAX_ENTRIES = 50;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GUTENBERG_HOSTS = new Set([
+  'gutenberg.org',
+  'www.gutenberg.org',
+  'gutenberg.pglaf.org',
+  'www.gutenberg.pglaf.org'
+]);
+
+function getSafeGutenbergSourceUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return url.protocol === 'https:' && GUTENBERG_HOSTS.has(url.hostname.toLowerCase())
+      ? url.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 const BROWSER_FETCH_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -550,32 +703,10 @@ function stripHtmlToReadableText(html) {
     .trim();
 }
 
-/** Remove Project Gutenberg boilerplate and return a paragraph-safe excerpt. */
+/** Remove Project Gutenberg boilerplate and return Chapter 1 when present. */
 function cleanAndSliceBookText(rawText, isHtml = false, maxChars = 25000) {
-  let text = isHtml ? stripHtmlToReadableText(rawText) : String(rawText || '');
-
-  const startMatch = text.match(
-    /\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[\s\S]*?\*\*\*/i
-  );
-  if (startMatch && typeof startMatch.index === 'number') {
-    text = text.slice(startMatch.index + startMatch[0].length);
-  }
-
-  const endMatch = text.match(
-    /\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[\s\S]*/i
-  );
-  if (endMatch && typeof endMatch.index === 'number') {
-    text = text.slice(0, endMatch.index);
-  }
-
-  text = text.replace(/\r\n?/g, '\n').trim();
-  if (text.length <= maxChars) return text;
-
-  const sliced = text.slice(0, maxChars);
-  const lastParagraphBreak = sliced.lastIndexOf('\n\n');
-  return (lastParagraphBreak > maxChars * 0.7
-    ? sliced.slice(0, lastParagraphBreak)
-    : sliced).trim();
+  const text = isHtml ? stripHtmlToReadableText(rawText) : String(rawText || '');
+  return extractChapterOne(text, Math.min(maxChars, 3000));
 }
 
 /** Fetch only the first part of a mirror response, with a per-mirror timeout. */
@@ -629,52 +760,90 @@ async function fetchStreamedExcerpt(url, charLimit = 45000) {
 
 app.get('/api/books/:id/read', async (req, res) => {
   try {
-    const bookId = Number(req.params.id);
-    if (!Number.isInteger(bookId) || bookId <= 0) {
+    const requestedId = String(req.params.id || '').trim();
+    const isUuid = UUID_PATTERN.test(requestedId);
+    const numericId = /^\d+$/.test(requestedId) ? Number(requestedId) : null;
+    if (!isUuid && (!Number.isSafeInteger(numericId) || numericId <= 0)) {
       return res.status(400).json({ error: 'Invalid book ID.' });
     }
 
     // 1. Check in-memory cache.
-    if (readCache.has(bookId)) {
-      return res.json(readCache.get(bookId));
+    if (readCache.has(requestedId)) {
+      return res.json(readCache.get(requestedId));
     }
 
-    // 2. Use the real LumiShelf schema: category_id -> categories relation,
-    // and download_url (the existing field used by the admin API).
-    const { data: book, error } = await supabase
+    // 2. Resolve database IDs and legacy numeric Gutenberg IDs.
+    let { data: book, error } = await supabase
       .from('books')
-      .select('id, title, author, gutenberg_id, download_url, preview_text, categories(name, slug)')
-      .eq('id', bookId)
+      .select('*, categories(name, slug)')
+      .eq('id', requestedId)
       .maybeSingle();
+
+    if (error && numericId !== null) {
+      const lookup = await supabase
+        .from('books')
+        .select('*, categories(name, slug)')
+        .eq('gutenberg_id', numericId)
+        .maybeSingle();
+      book = lookup.data;
+      error = lookup.error;
+    } else if (!error && !book && numericId !== null) {
+      const lookup = await supabase
+        .from('books')
+        .select('*, categories(name, slug)')
+        .eq('gutenberg_id', numericId)
+        .maybeSingle();
+      book = lookup.data;
+      error = lookup.error;
+    }
 
     if (error) throw error;
     if (!book) {
       return res.status(404).json({ error: 'Book not found in catalog.' });
     }
 
-    const gid = Number(book.gutenberg_id) || null;
+    const sourceUrl = getSafeGutenbergSourceUrl(book.source_url);
+    const sourceGutenbergId = sourceUrl?.match(/\/(?:ebooks|files|cache\/epub)\/(\d+)(?:\/|$)/i)?.[1];
+    const gid = Number(book.gutenberg_id) || Number(sourceGutenbergId) || null;
     const categoryName = book.categories?.name || 'Classic Literature';
-    const fallbackMirrorUrl = gid
+    const fallbackMirrorUrl = sourceUrl || (gid
       ? `https://www.gutenberg.org/ebooks/${gid}`
-      : (book.download_url || null);
+      : (book.download_url || null));
 
     let cleanContent = '';
+    let shouldCachePreview = false;
 
-    // 3. Try independent Project Gutenberg mirrors in order.
-    if (gid) {
-      const mirrorUrls = [
+    const storedChapter = [
+      book.chapter_text,
+      book.chapter_1_text,
+      book.chapter1_text
+    ].find((text) => typeof text === 'string' && text.trim());
+    if (storedChapter) {
+      cleanContent = extractChapterOne(storedChapter, 3000) || storedChapter.trim().slice(0, 3000);
+    }
+
+    // 3. Try the book's trusted source URL and independent Project Gutenberg mirrors.
+    if (!cleanContent && (gid || sourceUrl)) {
+      const sourceExcerptUrl = sourceUrl && /\.(?:txt|html)(?:$|\?)/i.test(sourceUrl)
+        ? [sourceUrl]
+        : [];
+      const mirrorUrls = [...new Set([...sourceExcerptUrl, ...(gid ? [
+        `https://www.gutenberg.org/cache/epub/${gid}/pg${gid}.txt`,
+        `https://www.gutenberg.org/files/${gid}/${gid}-0.txt`,
+        `https://www.gutenberg.org/files/${gid}/${gid}.txt`,
         `https://gutenberg.pglaf.org/cache/epub/${gid}/pg${gid}.txt`,
         `https://gutenberg.pglaf.org/files/${gid}/${gid}-0.txt`,
-        `https://www.gutenberg.org/cache/epub/${gid}/pg${gid}.txt`,
+        `https://gutenberg.pglaf.org/files/${gid}/${gid}.txt`,
         `https://gutenberg.pglaf.org/cache/epub/${gid}/pg${gid}.html`
-      ];
+      ] : [])])];
 
       for (const mirrorUrl of mirrorUrls) {
         try {
-          const { text: mirrorText, isHtml } = await fetchStreamedExcerpt(mirrorUrl, 45000);
-          const candidate = cleanAndSliceBookText(mirrorText, isHtml, 25000);
+          const { text: mirrorText, isHtml } = await fetchStreamedExcerpt(mirrorUrl, 300000);
+          const candidate = cleanAndSliceBookText(mirrorText, isHtml, 3000);
           if (candidate.length > 300) {
             cleanContent = candidate;
+            shouldCachePreview = true;
             break;
           }
           throw new Error('Mirror returned too little readable book text');
@@ -686,17 +855,23 @@ app.get('/api/books/:id/read', async (req, res) => {
 
     // 4. Fall back to the excerpt already stored in Supabase.
     if (!cleanContent && book.preview_text?.trim().length > 50) {
-      cleanContent = book.preview_text.trim();
+      cleanContent = extractChapterOne(book.preview_text, 3000) || book.preview_text.trim().slice(0, 3000);
     }
 
-    // 5. If no text mirror or cached preview exists, provide a clear fallback.
+    // 5. Keep newly added catalog books readable even without chapter text or a source.
     if (!cleanContent) {
-      cleanContent = `${book.title}\nBy ${book.author}\nCategory: ${categoryName}\n\nThe external book text mirrors are temporarily unavailable. Your book record remains in LumiShelf. Please try again later or use the available authorized book link.`;
-    } else if (!book.preview_text || book.preview_text.trim().length < 200) {
+      const metadata = [
+        `By ${book.author || 'Unknown author'}`,
+        `Category: ${categoryName}`,
+        book.published_year ? `Published: ${book.published_year}` : null
+      ].filter(Boolean).join('\n');
+      const description = String(book.description || '').trim();
+      cleanContent = `${book.title}\n${metadata}\n\nChapter 1 — Book Preview\n\n${description || 'This title is in the LumiShelf catalog, but a chapter excerpt is not available yet. Use the book source link for the complete edition.'}`;
+    } else if (shouldCachePreview && book.preview_text?.trim() !== cleanContent) {
       // Persist a bounded excerpt for future reads; report but do not fail on cache errors.
       const { error: updateErr } = await supabase
         .from('books')
-        .update({ preview_text: cleanContent.slice(0, 8000) })
+        .update({ preview_text: cleanContent })
         .eq('id', book.id);
 
       if (updateErr) {
@@ -713,7 +888,7 @@ app.get('/api/books/:id/read', async (req, res) => {
       fallbackMirrorUrl
     };
 
-    readCache.set(bookId, payload);
+    readCache.set(requestedId, payload);
     if (readCache.size > READ_CACHE_MAX_ENTRIES) {
       const oldestKey = readCache.keys().next().value;
       if (oldestKey !== undefined) readCache.delete(oldestKey);
@@ -723,8 +898,7 @@ app.get('/api/books/:id/read', async (req, res) => {
   } catch (err) {
     console.error('[GET /api/books/:id/read Error]:', err);
     return res.status(500).json({
-      error: 'Unable to load book content right now.',
-      details: err.message
+      error: 'Unable to load book content right now.'
     });
   }
 });
@@ -818,7 +992,7 @@ app.get(
         mode: q.role === 'guest' ? 'guest' : 'user'
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      return sendInternalError(res, err, 'GET /api/user/quota');
     }
   }
 );
@@ -867,9 +1041,7 @@ app.post('/api/books/:id/download', downloadRateLimiter, async (req, res) => {
       });
 
     if (downloadErr) {
-      return res.status(500).json({
-        error: downloadErr.message
-      });
+      return sendInternalError(res, downloadErr, 'POST /api/books/:id/download audit');
     }
 
     const used = q.used + 1;
@@ -885,7 +1057,7 @@ app.post('/api/books/:id/download', downloadRateLimiter, async (req, res) => {
       role: q.role
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendInternalError(res, err, 'POST /api/books/:id/download');
   }
 });
 
@@ -978,6 +1150,22 @@ async function cleanBookInput(body = {}, isNew) {
       : 0;
   }
 
+  if (body.published_year !== undefined) {
+    if (body.published_year === '' || body.published_year === null) {
+      f.published_year = null;
+    } else {
+      const year = Number(body.published_year);
+      if (!Number.isInteger(year) || year < 1 || year > 3000) {
+        return { error: 'published_year must be a year between 1 and 3000' };
+      }
+      f.published_year = year;
+    }
+  }
+
+  if (body.description !== undefined) {
+    f.description = String(body.description ?? '').trim().slice(0, 2000);
+  }
+
   for (const [key, column] of [
     ['cover_url', 'cover_url'],
     ['epub_url', 'download_url']
@@ -1003,7 +1191,7 @@ app.get('/api/admin/analytics', requireAdmin, async (req, res) => {
   const { data, error } = await supabase.rpc('admin_analytics');
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'GET /api/admin/analytics');
   }
 
   let topBooks = data.topBooks || [];
@@ -1035,12 +1223,12 @@ app.get('/api/admin/analytics', requireAdmin, async (req, res) => {
 app.get('/api/admin/books', requireAdmin, async (req, res) => {
   const { data, error } = await supabase
     .from('books')
-    .select('id, title, author, cover_url, download_url, gutenberg_id, popularity, category_id, categories(name, slug)')
+    .select('id, title, author, cover_url, download_url, gutenberg_id, popularity, published_year, description, category_id, categories(name, slug)')
     .order('title')
     .range(0, 999);
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'GET /api/admin/books');
   }
 
   res.json(data);
@@ -1090,12 +1278,8 @@ app.post('/api/admin/books', requireAdmin, async (req, res) => {
 
   if (dbErr) {
     const duplicate = dbErr.code === '23505';
-
-    return res.status(duplicate ? 409 : 500).json({
-      error: duplicate
-        ? 'A book with that Gutenberg ID already exists'
-        : dbErr.message
-    });
+    if (!duplicate) return sendInternalError(res, dbErr, 'POST /api/admin/books');
+    return res.status(409).json({ error: 'A book with that Gutenberg ID already exists' });
   }
 
   res.status(201).json(data);
@@ -1122,7 +1306,7 @@ app.put('/api/admin/books/:id', requireAdmin, async (req, res) => {
     .select('*, categories(name, slug)');
 
   if (dbErr) {
-    return res.status(500).json({ error: dbErr.message });
+    return sendInternalError(res, dbErr, 'PUT /api/admin/books/:id');
   }
 
   if (!data?.length) {
@@ -1143,7 +1327,7 @@ app.delete('/api/admin/books/:id', requireAdmin, async (req, res) => {
     .select('id, title');
 
   if (error) {
-    return res.status(500).json({ error: error.message });
+    return sendInternalError(res, error, 'DELETE /api/admin/books/:id');
   }
 
   if (!data?.length) {
@@ -1159,7 +1343,7 @@ app.delete('/api/admin/books/:id', requireAdmin, async (req, res) => {
   });
 });
 
-// LUMI AI — FAST AGENTIC ASSISTANT + ONE-STEP AUTO-SAVE
+// LUMI AI — FAST AGENTIC ASSISTANT
 // Shared endpoint for the React web app and Android application.
 
 /** Lazily initialize Gemini so other API routes can start without an API key. */
@@ -1185,8 +1369,8 @@ Help users discover, compare, and save books from the real LumiShelf database qu
 
 STRICT RULES:
 1. ZERO HALLUCINATION: Never invent books. Use search_books, get_book_details, or compare_books to ground book information in the actual database.
-2. DIRECT AUTO-SAVE: When an authenticated user explicitly asks to save, favorite, or add a book to My Library, call save_book_to_favorites directly using its exact title if known, or its book_id if already known. Do not ask for a second confirmation. If the title is ambiguous, ask the user which matching book they mean instead of guessing.
-3. GUEST PROTECTION: If save_book_to_favorites returns AUTH_REQUIRED, politely invite the Guest to sign in or create a free Reader account.
+2. SAVE CONFIRMATION: When a user asks to save a book, use prepare_save_confirmation to identify the exact catalog title, then confirm the title, author, and available synopsis and offer to save it or read Chapter 1 first. Never save a book automatically.
+3. GUEST PROTECTION: Saving requires a signed-in Reader account; explain this when a Guest chooses to save.
 4. CATALOG ACCURACY: Do not claim a book is available to download unless its record has an authorized download URL.
 5. CLEAN FORMATTING: Do not use headings with # symbols, dash bullets, asterisk bullets, or horizontal dividers. Use numbered items with blank lines between items. Use **double asterisks** only around book titles, author names, and key labels such as Category: or Why read it:.
 6. Be concise, warm, scholarly, and helpful.
@@ -1224,8 +1408,8 @@ const lumiToolDeclarations = [
           type: Type.OBJECT,
           properties: {
             book_id: {
-              type: Type.INTEGER,
-              description: 'Numeric ID of the book.'
+              type: Type.STRING,
+              description: 'Database ID of the book (UUID or numeric ID).'
             }
           },
           required: ['book_id']
@@ -1239,26 +1423,26 @@ const lumiToolDeclarations = [
           properties: {
             book_ids: {
               type: Type.ARRAY,
-              items: { type: Type.INTEGER },
-              description: 'Array of numeric book IDs to compare.'
+              items: { type: Type.STRING },
+              description: 'Array of database book IDs (UUIDs or numeric IDs) to compare.'
             }
           },
           required: ['book_ids']
         }
       },
       {
-        name: 'save_book_to_favorites',
-        description: 'Immediately save a book to the authenticated user My Library. Accept either an exact book title or a known book_id. Use only when the user explicitly asks to save/favorite/add the book.',
+        name: 'prepare_save_confirmation',
+        description: 'Resolve a book title or known book_id for the user to confirm saving or reading first. This tool never saves the book.',
         parameters: {
           type: Type.OBJECT,
           properties: {
             book_id: {
-              type: Type.INTEGER,
-              description: 'Numeric ID of the book, when already known.'
+              type: Type.STRING,
+              description: 'Database ID of the book (UUID or numeric ID), when already known.'
             },
             title: {
               type: Type.STRING,
-              description: 'Book title to look up and save directly, such as Anna Karenina.'
+              description: 'Book title to identify for save confirmation, such as Anna Karenina.'
             }
           }
         }
@@ -1266,12 +1450,6 @@ const lumiToolDeclarations = [
     ]
   }
 ];
-
-// Reuse the global authentication middleware above. req.user is populated only
-// after Supabase verifies the Authorization: Bearer token.
-function getAuthenticatedUserId(req) {
-  return req.user?.id || null;
-}
 
 async function findLumiCategories(value) {
   const safe = String(value || '').replace(/[,%()]/g, ' ').trim();
@@ -1287,7 +1465,111 @@ async function findLumiCategories(value) {
   return data || [];
 }
 
-async function executeLumiTool(name, args, userId, stateFlags) {
+function extractSaveIntent(message) {
+  const text = String(message || '').trim().replace(/[.!?]+$/, '');
+  const putMatch = text.match(/^(?:(?:please|can you|could you)\s+)?put\s+(.+?)\s+(?:in|on|into)\s+(?:my\s+)?(?:library|shelf)$/i);
+  const actionMatch = text.match(/^(?:(?:(?:yes|sure|okay|ok|please)\s*,?\s*)*)(?:hey lumi[, ]+\s*)?(?:i(?:'d| would)? like to (?:save|add)|i want to (?:save|add)|can you (?:save|add)|could you (?:save|add)|please (?:save|add)|save|add|bookmark)\s+(.+?)(?:\s+(?:to|in|into|on)\s+(?:my\s+)?(?:library|shelf))?$/i);
+  const query = (putMatch?.[1] || actionMatch?.[1] || '').trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '');
+  return query || null;
+}
+
+function normalizeSaveQuery(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function stringSimilarity(left, right) {
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+  const previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    let diagonal = previous[0];
+    previous[0] = row;
+    for (let column = 1; column <= right.length; column += 1) {
+      const above = previous[column];
+      previous[column] = Math.min(
+        previous[column] + 1,
+        previous[column - 1] + 1,
+        diagonal + (left[row - 1] === right[column - 1] ? 0 : 1)
+      );
+      diagonal = above;
+    }
+  }
+  return 1 - previous[right.length] / Math.max(left.length, right.length);
+}
+
+function scoreSaveBookMatch(query, book) {
+  const queryParts = query.split(/\s+by\s+/i).map(normalizeSaveQuery).filter(Boolean);
+  const title = normalizeSaveQuery(book.title);
+  const author = normalizeSaveQuery(book.author);
+  const candidates = [title, author, `${title} ${author}`.trim()];
+  return Math.max(...queryParts.flatMap((part) => candidates.map((candidate) => {
+    const queryWords = new Set(part.split(' '));
+    const candidateWords = new Set(candidate.split(' '));
+    const sharedWords = [...queryWords].filter((word) => candidateWords.has(word)).length;
+    const tokenScore = sharedWords / Math.max(queryWords.size, candidateWords.size, 1);
+    const partialScore = part.length >= 4 && candidate.length >= 4
+      && (candidate.includes(part) || part.includes(candidate))
+      ? 0.9
+      : 0;
+    return Math.max(stringSimilarity(part, candidate), tokenScore, partialScore);
+  })));
+}
+
+async function findCatalogBookForSave(titleQuery, bookId = '') {
+  const selectFields = 'id, title, author, description, published_year, popularity';
+  const normalizedId = String(bookId || '').trim();
+  if (normalizedId) {
+    let { data, error } = await supabase
+      .from('books')
+      .select(selectFields)
+      .eq('id', normalizedId)
+      .maybeSingle();
+    const numericId = /^\d+$/.test(normalizedId) ? Number(normalizedId) : null;
+    if ((!data || error) && numericId !== null) {
+      const lookup = await supabase
+        .from('books')
+        .select(selectFields)
+        .eq('gutenberg_id', numericId)
+        .maybeSingle();
+      data = lookup.data;
+      error = lookup.error;
+    }
+    if (error) throw error;
+    return { book: data || null, matches: [] };
+  }
+
+  const query = String(titleQuery || '').trim();
+  if (!query) return { book: null, matches: [] };
+  const catalog = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase
+      .from('books')
+      .select(selectFields)
+      .order('title')
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    catalog.push(...(data || []));
+    if ((data || []).length < pageSize) break;
+  }
+
+  const ranked = catalog
+    .map((book) => ({ book, score: scoreSaveBookMatch(query, book) }))
+    .filter((entry) => entry.score >= 0.42)
+    .sort((left, right) => right.score - left.score || Number(right.book.popularity || 0) - Number(left.book.popularity || 0));
+  if (!ranked.length) return { book: null, matches: [] };
+  if (ranked.length > 1 && ranked[1].score >= 0.42 && ranked[0].score - ranked[1].score < 0.04) {
+    return { book: null, matches: ranked.slice(0, 5).map((entry) => entry.book) };
+  }
+  return { book: ranked[0].book, matches: [] };
+}
+
+async function executeLumiTool(name, args, stateFlags) {
   console.log(`[Lumi AI Tool] -> ${name}(${JSON.stringify(args)})`);
 
   try {
@@ -1296,7 +1578,7 @@ async function executeLumiTool(name, args, userId, stateFlags) {
       const rawQuery = String(args?.query || '').trim();
       const category = String(args?.category || '').trim();
       const limit = Math.min(Math.max(Number(args?.limit) || 5, 1), 10);
-      const selectFields = 'id, title, author, category_id, popularity, gutenberg_id, preview_text, download_url, categories(name, slug)';
+      const selectFields = 'id, title, author, category_id, popularity, published_year, description, gutenberg_id, preview_text, download_url, categories(name, slug)';
 
       let categoryIds = [];
       if (category) {
@@ -1355,6 +1637,9 @@ async function executeLumiTool(name, args, userId, stateFlags) {
       }
 
       const uniqueBooks = [...new Map(results.map((book) => [book.id, book])).values()].slice(0, limit);
+      if (stateFlags.comparisonRequested && uniqueBooks.length >= 2 && !stateFlags.comparisonBooks) {
+        stateFlags.comparisonBooks = uniqueBooks;
+      }
       return {
         count: uniqueBooks.length,
         books: uniqueBooks.map((book) => ({
@@ -1366,14 +1651,25 @@ async function executeLumiTool(name, args, userId, stateFlags) {
 
     // TOOL 2: Get detailed metadata and preview text.
     if (name === 'get_book_details') {
-      const bookId = Number(args?.book_id);
-      if (!Number.isInteger(bookId) || bookId <= 0) return { error: 'Invalid book_id.' };
+      const bookId = String(args?.book_id ?? '').trim();
+      const isUuid = UUID_PATTERN.test(bookId);
+      const numericId = /^\d+$/.test(bookId) ? Number(bookId) : null;
+      if (!isUuid && (!Number.isSafeInteger(numericId) || numericId <= 0)) return { error: 'Invalid book_id.' };
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('books')
-        .select('id, title, author, category_id, popularity, gutenberg_id, preview_text, download_url, categories(name, slug)')
+        .select('id, title, author, category_id, popularity, published_year, description, gutenberg_id, preview_text, download_url, categories(name, slug)')
         .eq('id', bookId)
         .maybeSingle();
+      if ((error || !data) && numericId !== null) {
+        const lookup = await supabase
+          .from('books')
+          .select('id, title, author, category_id, popularity, published_year, description, gutenberg_id, preview_text, download_url, categories(name, slug)')
+          .eq('gutenberg_id', numericId)
+          .maybeSingle();
+        data = lookup.data;
+        error = lookup.error;
+      }
       if (error) throw error;
       if (!data) return { error: `Book ID ${bookId} was not found in LumiShelf.` };
 
@@ -1383,6 +1679,8 @@ async function executeLumiTool(name, args, userId, stateFlags) {
         author: data.author,
         category: data.categories?.name || 'Uncategorized',
         popularity: data.popularity,
+        published_year: data.published_year,
+        description: data.description,
         gutenberg_id: data.gutenberg_id,
         has_download: Boolean(data.download_url),
         opening_excerpt: data.preview_text
@@ -1394,14 +1692,26 @@ async function executeLumiTool(name, args, userId, stateFlags) {
     // TOOL 3: Compare books using their actual database records.
     if (name === 'compare_books') {
       const bookIds = Array.isArray(args?.book_ids)
-        ? [...new Set(args.book_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0))]
+        ? [...new Set(args.book_ids.map((id) => String(id).trim()).filter((id) => {
+          const numeric = /^\d+$/.test(id) ? Number(id) : null;
+          return UUID_PATTERN.test(id)
+            || (Number.isSafeInteger(numeric) && numeric > 0);
+        }))]
         : [];
       if (bookIds.length < 2) return { error: 'Provide at least two valid book IDs to compare.' };
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('books')
-        .select('id, title, author, category_id, popularity, gutenberg_id, preview_text, categories(name, slug)')
+        .select('id, title, author, category_id, popularity, published_year, description, gutenberg_id, preview_text, categories(name, slug)')
         .in('id', bookIds);
+      if ((error || !data?.length) && bookIds.every((id) => /^\d+$/.test(id))) {
+        const lookup = await supabase
+          .from('books')
+          .select('id, title, author, category_id, popularity, published_year, description, gutenberg_id, preview_text, categories(name, slug)')
+          .in('gutenberg_id', bookIds.map(Number));
+        data = lookup.data;
+        error = lookup.error;
+      }
       if (error) throw error;
 
       const books = (data || []).map((book) => ({
@@ -1410,141 +1720,71 @@ async function executeLumiTool(name, args, userId, stateFlags) {
         author: book.author,
         category: book.categories?.name || 'Uncategorized',
         popularity: book.popularity,
+        published_year: book.published_year,
+        description: book.description,
         gutenberg_id: book.gutenberg_id,
         opening_excerpt: book.preview_text
           ? book.preview_text.slice(0, 400)
           : 'No opening excerpt cached.'
       }));
+      if ((data || []).length >= 2) {
+        stateFlags.comparisonBooks = data;
+      }
       return { compared_count: books.length, books };
     }
 
-    // TOOL 4: Direct title-or-ID auto-save to the existing favorites table.
-    if (name === 'save_book_to_favorites') {
-      if (!userId) {
-        stateFlags.authRequired = true;
-        return {
-          status: 'AUTH_REQUIRED',
-          message: 'The user is browsing as a Guest. Explain that saving books to My Library requires a free Reader account.'
-        };
-      }
-
-      const numericId = Number(args?.book_id);
+    // TOOL 4: Resolve a catalog title for explicit user confirmation.
+    if (name === 'prepare_save_confirmation') {
+      const bookId = String(args?.book_id ?? '').trim();
+      const numericId = /^\d+$/.test(bookId) ? Number(bookId) : null;
       const titleQuery = String(args?.title || '').trim();
-      let targetBook = null;
-
-      if (Number.isInteger(numericId) && numericId > 0) {
-        const { data, error } = await supabase
-          .from('books')
-          .select('id, title, author')
-          .eq('id', numericId)
-          .maybeSingle();
-        if (error) throw error;
-        targetBook = data;
-      } else if (titleQuery) {
-        // Prefer a case-insensitive exact title. If not found, allow a partial
-        // match only when it identifies exactly one catalog title.
-        const { data: exactMatches, error: exactError } = await supabase
-          .from('books')
-          .select('id, title, author')
-          .ilike('title', titleQuery)
-          .limit(3);
-        if (exactError) throw exactError;
-
-        if (exactMatches?.length === 1) {
-          targetBook = exactMatches[0];
-        } else if ((exactMatches?.length || 0) > 1) {
-          return {
-            status: 'NEEDS_CLARIFICATION',
-            matches: exactMatches.map((book) => ({ id: book.id, title: book.title, author: book.author }))
-          };
-        } else {
-          const safeTitle = titleQuery.replace(/[,%()_*]/g, ' ').trim();
-          const { data: partialMatches, error: partialError } = await supabase
-            .from('books')
-            .select('id, title, author')
-            .ilike('title', `%${safeTitle}%`)
-            .order('popularity', { ascending: false })
-            .limit(6);
-          if (partialError) throw partialError;
-
-          if (partialMatches?.length === 1) {
-            targetBook = partialMatches[0];
-          } else if ((partialMatches?.length || 0) > 1) {
-            return {
-              status: 'NEEDS_CLARIFICATION',
-              matches: partialMatches.map((book) => ({ id: book.id, title: book.title, author: book.author }))
-            };
-          }
-        }
-      } else {
+      if (!bookId && !titleQuery) {
         return { error: 'Provide either a valid book_id or a book title.' };
       }
-
-      if (!targetBook) {
-        return { status: 'NOT_FOUND', error: `No matching book was found for ${titleQuery || `ID ${numericId}`} in LumiShelf.` };
+      if (bookId && !UUID_PATTERN.test(bookId) && (!Number.isSafeInteger(numericId) || numericId <= 0)) {
+        return { error: 'Invalid book_id.' };
       }
 
-      // Check existing favorite so the user gets an accurate save status.
-      const { data: existing, error: existingError } = await supabase
-        .from('favorites')
-        .select('book_id')
-        .eq('user_id', userId)
-        .eq('book_id', targetBook.id)
-        .maybeSingle();
-      if (existingError) throw existingError;
-
-      if (existing) {
-        stateFlags.libraryUpdated = true;
-        stateFlags.savedBookTitle = targetBook.title;
-        stateFlags.savedStatus = 'ALREADY_SAVED';
+      const { book: targetBook, matches } = await findCatalogBookForSave(titleQuery, bookId);
+      if (matches.length) {
         return {
-          status: 'ALREADY_SAVED',
-          book_id: targetBook.id,
-          title: targetBook.title,
-          author: targetBook.author,
-          message: `${targetBook.title} is already in your My Library.`
+          status: 'NEEDS_CLARIFICATION',
+          matches: matches.map(({ id, title, author }) => ({ id, title, author }))
         };
       }
+      if (!targetBook) {
+        return { status: 'NOT_FOUND', error: `No matching book was found for ${titleQuery || `ID ${bookId}`} in LumiShelf.` };
+      }
 
-      const { error: saveError } = await supabase
-        .from('favorites')
-        .upsert(
-          { user_id: userId, book_id: targetBook.id },
-          { onConflict: 'user_id,book_id' }
-        );
-      if (saveError) throw saveError;
-
-      console.log(`[Lumi AI Save] Saved "${targetBook.title}" for user ${userId}`);
-      stateFlags.libraryUpdated = true;
-      stateFlags.savedBookTitle = targetBook.title;
-      stateFlags.savedStatus = 'SAVED';
-
+      stateFlags.saveConfirmation = targetBook;
       return {
-        status: 'SAVED',
-        book_id: targetBook.id,
-        title: targetBook.title,
-        author: targetBook.author,
-        message: `Saved "${targetBook.title}" by ${targetBook.author} to My Library.`
+        status: 'CONFIRMATION_REQUIRED',
+        book: targetBook,
+        message: `Ask whether the user wants to save ${targetBook.title} by ${targetBook.author} now or read Chapter 1 first.`
       };
     }
 
     return { error: `Unknown tool: ${name}` };
   } catch (err) {
     console.error(`[Lumi AI Tool Error] ${name}:`, err.message);
-    return { error: `Database tool execution failed: ${err.message}` };
+    return { error: 'The catalog request could not be completed.' };
   }
 }
 
-// AI health endpoint: confirms route is alive and whether a key is configured.
-app.get('/api/ai/health', (req, res) => {
-  const cleanKey = (process.env.GEMINI_API_KEY || '')
-    .replace(/^['"]|['"]$/g, '')
-    .trim();
-  res.json({ status: 'ok', agent: 'Lumi AI', hasApiKey: Boolean(cleanKey) });
-});
+function formatComparisonFallback(books) {
+  const distinctBooks = [...new Map((books || []).map((book) => [book.id, book])).values()].slice(0, 4);
+  if (distinctBooks.length < 2) return '';
 
+  const entries = distinctBooks.map((book, index) => {
+    const category = book.categories?.name || book.category || 'Uncategorized';
+    const popularity = Number(book.popularity || 0).toLocaleString();
+    const published = book.published_year || 'Year unknown';
+    return `${index + 1}. **${book.title}** — ${book.author}\nCategory: ${category} • Published ${published} • Popularity: ${popularity}`;
+  });
+  return `Here’s a side-by-side comparison of popular LumiShelf titles:\n\n${entries.join('\n\n')}\n\nThese catalog picks offer different reading experiences; choose by the subject and style that appeal to you most.`;
+}
 
-// AI HEALTH ENDPOINT
+// AI health endpoint: reports readiness without exposing configuration values.
 app.get('/api/ai/health', (req, res) => {
   const cleanKey = (process.env.GEMINI_API_KEY || '')
     .replace(/^['"]|['"]$/g, '')
@@ -1629,11 +1869,10 @@ async function lumiGenerate(ai, contents, withTools = true) {
 
 
 // LUMI AI CHAT ROUTE
-app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
+app.post('/api/ai/chat', async (req, res) => {
   const startedAt = Date.now();
 
   try {
-    const ai = getGeminiClient();
     const { message, history = [] } = req.body || {};
 
     // Validate incoming message.
@@ -1643,7 +1882,62 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
       });
     }
 
-    const userId = getAuthenticatedUserId(req);
+    const saveQuery = extractSaveIntent(message);
+    if (saveQuery) {
+      const { book, matches } = await findCatalogBookForSave(saveQuery);
+      if (matches.length) {
+        return res.json({
+          reply: `I found several possible catalog matches for “${saveQuery}”. Please specify the title or author you mean.`,
+          toolsUsed: ['prepare_save_confirmation'],
+          action: 'choose_book',
+          matches: matches.map(({ id, title, author }) => ({ id, title, author })),
+          awaitingConfirmation: false
+        });
+      }
+      if (book) {
+        const context = String(book.description || '').trim();
+        const summary = context
+          ? ` ${context.slice(0, 500)}`
+          : ' I do not have a synopsis for this catalog entry yet, but I can still open its Chapter 1 preview.';
+        const reply = `I found **${book.title}** by **${book.author}**.${summary} Would you like to save it to your library, or read Chapter 1 first?`;
+        console.log(`[Lumi AI] resolved save request for ${book.id} in ${Date.now() - startedAt}ms`);
+        return res.json({
+          reply,
+          toolsUsed: ['prepare_save_confirmation'],
+          action: 'confirm_save_book',
+          book,
+          libraryUpdated: false,
+          authRequired: false,
+          awaitingConfirmation: true,
+          saveConfirmation: book
+        });
+      }
+    }
+
+    let aiPrompt = message.trim().slice(0, 4000);
+    if (/\b(?:my library|saved books|favorite books)\b/i.test(message)) {
+      if (req.user) {
+        const { data: favorites, error: favoriteError } = await supabase
+          .from('favorites')
+          .select('books(title, author)')
+          .eq('user_id', req.user.id)
+          .limit(30);
+        if (favoriteError) throw favoriteError;
+
+        const savedTitles = (favorites || [])
+          .map((favorite) => Array.isArray(favorite.books) ? favorite.books[0] : favorite.books)
+          .filter(Boolean)
+          .map((book) => `${book.title} by ${book.author}`);
+        const librarySummary = savedTitles.length
+          ? savedTitles.join('; ')
+          : 'This reader has not saved any books yet.';
+        aiPrompt += `\n\nPrivate library context for this signed-in reader: ${librarySummary}. Use this only to personalize the recommendation.`;
+      } else {
+        aiPrompt += '\n\nThe reader is a guest and has no account library context. Offer a general catalog recommendation and mention that signing in enables personalized library recommendations.';
+      }
+    }
+
+    const ai = getGeminiClient();
 
     // Keep only the latest six conversation turns.
     const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
@@ -1664,7 +1958,7 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
     contents.push({
       role: 'user',
       parts: [
-        { text: message.trim().slice(0, 4000) }
+        { text: aiPrompt }
       ]
     });
 
@@ -1673,8 +1967,9 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
     const stateFlags = {
       libraryUpdated: false,
       authRequired: false,
-      savedBookTitle: null,
-      savedStatus: null
+      saveConfirmation: null,
+      comparisonBooks: null,
+      comparisonRequested: /\bcompare|comparison|side[- ]by[- ]side\b/i.test(message)
     };
 
     let finalText = '';
@@ -1714,7 +2009,6 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
           const toolResult = await executeLumiTool(
             call.name,
             call.args || {},
-            userId,
             stateFlags
           );
 
@@ -1740,11 +2034,14 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
       finalText = String(wrapUp.text || '').trim();
     }
 
-    // Fallback if Gemini completes the save but returns no final text.
-    if (!finalText && stateFlags.savedBookTitle) {
-      finalText = stateFlags.savedStatus === 'ALREADY_SAVED'
-        ? `**${stateFlags.savedBookTitle}** is already saved in your My Library.`
-        : `I saved **${stateFlags.savedBookTitle}** to your My Library.`;
+    if (stateFlags.saveConfirmation) {
+      const { title, author, description } = stateFlags.saveConfirmation;
+      const summary = String(description || '').trim();
+      finalText = `I found **${title}** by **${author}**.${summary ? ` ${summary.slice(0, 500)}` : ' I do not have a synopsis for this catalog entry yet, but I can still open its Chapter 1 preview.'} Would you like to save it to your library, or read Chapter 1 first?`;
+    }
+
+    if ((!finalText || /I checked the LumiShelf catalog\. What would you like to explore next\?/i.test(finalText)) && stateFlags.comparisonBooks) {
+      finalText = formatComparisonFallback(stateFlags.comparisonBooks);
     }
 
     if (!finalText) {
@@ -1762,35 +2059,36 @@ app.post('/api/ai/chat', aiChatRateLimiter, async (req, res) => {
     return res.json({
       reply: finalText,
       toolsUsed: [...new Set(executedToolNames)],
+      action: stateFlags.saveConfirmation ? 'confirm_save_book' : null,
+      book: stateFlags.saveConfirmation,
       libraryUpdated: stateFlags.libraryUpdated,
       authRequired: stateFlags.authRequired,
-      awaitingConfirmation: false
+      awaitingConfirmation: Boolean(stateFlags.saveConfirmation),
+      saveConfirmation: stateFlags.saveConfirmation
     });
 
   } catch (err) {
     console.error('[Lumi AI Endpoint Error]:', err);
 
     return res.status(500).json({
-      error: 'Lumi AI encountered an error processing your request.',
-      details: err.message
+      error: 'Lumi AI encountered an error processing your request.'
     });
   }
 });
 
 
 // START LUMISHELF BACKEND SERVER
-app.listen(PORT, () => {
-  console.log(`LumiShelf Backend running on http://localhost:${PORT}`);
-  console.log('Lumi AI Agent ready: GET /api/ai/health & POST /api/ai/chat');
-  console.log('Book Reader ready: GET /api/books/:id/read');
-  console.log('Security headers and AI/download rate limits active.');
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err?.message === 'CORS origin denied') {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+  return sendInternalError(res, err, 'Unhandled API error');
 });
 
- 
-// START LUMISHELF BACKEND SERVER
 app.listen(PORT, () => {
   console.log(`LumiShelf Backend running on http://localhost:${PORT}`);
   console.log('Lumi AI Agent ready: GET /api/ai/health & POST /api/ai/chat');
   console.log('Book Reader ready: GET /api/books/:id/read');
-  console.log('Security headers and AI/download rate limits active.');
+  console.log('Security headers, CORS allowlist, and API rate limits active.');
 });

@@ -43,19 +43,25 @@ function PasswordInput({ value, onChange, autoComplete, minLength }) {
   )
 }
 
-export default function AuthScreen({ onReaderAuth, onAdminLogin, onGuest, onClose }) {
+export default function AuthScreen({
+  onReaderAuth, onAdminLogin, onGuest, onPasswordResetRequest, onPasswordUpdate,
+  onClose, recoveryMode = false,
+}) {
   const [tab, setTab] = useState('reader')
   const [mode, setMode] = useState('signup') // 'signup' | 'signin'
+  const [resetRequestMode, setResetRequestMode] = useState(false)
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [adminEmail, setAdminEmail] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
 
-  const switchTab = (id) => { setTab(id); setError(''); setInfo('') }
+  const switchTab = (id) => { setTab(id); setResetRequestMode(false); setError(''); setInfo('') }
 
   async function submitReader(event) {
     event.preventDefault()
@@ -82,8 +88,60 @@ export default function AuthScreen({ onReaderAuth, onAdminLogin, onGuest, onClos
     }
   }
 
+  async function submitResetRequest(event) {
+    event.preventDefault()
+    setError(''); setInfo(''); setLoading(true)
+    try {
+      await onPasswordResetRequest(email.trim())
+      setInfo('If an account exists for this address, a reset link has been sent. Check your inbox and spam folder.')
+    } catch (err) {
+      setError(err.message || 'Could not send the reset link. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function submitNewPassword(event) {
+    event.preventDefault()
+    setError(''); setInfo('')
+    if (newPassword !== confirmPassword) {
+      setError('The passwords do not match.')
+      return
+    }
+    setLoading(true)
+    try {
+      await onPasswordUpdate(newPassword)
+    } catch (err) {
+      setError(err.message || 'Could not update your password. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const amberBtn =
     'w-full rounded-xl bg-[#FFB703] py-3 text-sm font-bold text-[#13172E] transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60'
+
+  if (recoveryMode) {
+    return (
+      <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="password-recovery-title">
+        <form onSubmit={submitNewPassword} className="relative w-full max-w-md space-y-4 rounded-3xl border border-white/10 bg-[#0D1120] p-6 text-slate-100 shadow-2xl sm:p-8">
+          {onClose && <button type="button" onClick={onClose} className="absolute right-4 top-4 text-xs font-semibold text-slate-400 hover:text-white">Close</button>}
+          <div>
+            <h2 id="password-recovery-title" className="text-2xl font-bold text-white">Set New Password</h2>
+            <p className="mt-1 text-sm text-slate-400">Choose a new password for your LumiShelf account.</p>
+          </div>
+          {error && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-950/50 px-4 py-3 text-sm text-red-300">{error}</p>}
+          <Field label="New password">
+            <PasswordInput value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={6} autoComplete="new-password" />
+          </Field>
+          <Field label="Confirm new password">
+            <PasswordInput value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} autoComplete="new-password" />
+          </Field>
+          <button disabled={loading} className={amberBtn}>{loading ? 'Updating…' : 'Update Password'}</button>
+        </form>
+      </div>
+    )
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0A0D1A] p-4">
@@ -134,7 +192,23 @@ export default function AuthScreen({ onReaderAuth, onAdminLogin, onGuest, onClos
           {error && <p role="alert" className="mt-5 rounded-xl border border-red-500/30 bg-red-950/50 px-4 py-3 text-sm text-red-300">{error}</p>}
           {info && <p className="mt-5 rounded-xl border border-emerald-500/30 bg-emerald-950/50 px-4 py-3 text-sm text-emerald-300">{info}</p>}
 
-          {tab === 'reader' && (
+          {tab === 'reader' && resetRequestMode ? (
+            <form onSubmit={submitResetRequest} className="mt-6 space-y-4">
+              <div>
+                <h2 className="text-2xl font-bold text-white">Reset your password</h2>
+                <p className="mt-1 text-sm text-slate-400">We’ll email you a secure link to choose a new password.</p>
+              </div>
+              <Field label="Email address">
+                <input type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+              </Field>
+              <button disabled={loading} className={amberBtn}>{loading ? 'Sending…' : 'Send Reset Link'}</button>
+              <p className="text-center text-sm text-slate-400">
+                <button type="button" className="font-semibold text-[#FFB703] hover:underline" onClick={() => { setResetRequestMode(false); setError(''); setInfo('') }}>
+                  Back to Sign In
+                </button>
+              </p>
+            </form>
+          ) : tab === 'reader' && (
             <form onSubmit={submitReader} className="mt-6 space-y-4">
               <div>
                 <h2 className="text-2xl font-bold text-white">{mode === 'signup' ? 'Create your account' : 'Welcome back'}</h2>
@@ -158,6 +232,17 @@ export default function AuthScreen({ onReaderAuth, onAdminLogin, onGuest, onClos
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 />
               </Field>
+              {mode === 'signin' && (
+                <div className="-mt-2 text-right">
+                  <button
+                    type="button"
+                    className="text-xs font-semibold text-[#FFB703] hover:underline"
+                    onClick={() => { setResetRequestMode(true); setError(''); setInfo('') }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              )}
               <button disabled={loading} className={amberBtn}>
                 {loading ? 'Please wait…' : mode === 'signup' ? 'Create Account' : 'Sign In'}
               </button>

@@ -215,6 +215,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun login(email: String, password: String) = authAction { auth.login(email, password) }
     fun register(email: String, password: String) = authAction { auth.register(email, password) }
 
+    fun recoverPassword(email: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            _error.value = null
+            auth.recoverPassword(email)
+                .onSuccess { _notice.value = "Password reset link sent to your email." }
+                .onFailure { _error.value = it.message ?: "Unable to send a password reset email." }
+            _busy.value = false
+        }
+    }
+
     private fun authAction(block: suspend () -> Result<AuthSession>) {
         viewModelScope.launch {
             _busy.value = true
@@ -328,6 +339,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _messages.value = old + ChatMessage("user", message)
         viewModelScope.launch {
             _busy.value = true
+            val comparisonCategory = comparisonCategoryFor(message)
+            if (comparisonCategory != null) {
+                runCatching { repo.comparisonBooks(comparisonCategory, _books.value) }
+                    .onSuccess { comparisonBooks ->
+                        val reply = if (comparisonBooks.size == 2) {
+                            formatComparisonReply(comparisonCategory, comparisonBooks)
+                        } else {
+                            "I couldn't find two distinct books in the $comparisonCategory category to compare."
+                        }
+                        _messages.value = _messages.value + ChatMessage(
+                            role = "assistant",
+                            text = reply,
+                            books = comparisonBooks
+                        )
+                    }
+                    .onFailure {
+                        _messages.value = _messages.value + ChatMessage(
+                            role = "assistant",
+                            text = "I couldn't load books from the $comparisonCategory category: ${it.message ?: "catalog request failed."}",
+                            isError = true
+                        )
+                    }
+                _busy.value = false
+                return@launch
+            }
+
             val history = old.takeLast(6).map {
                 AiHistoryTurn(if (it.role == "assistant") "model" else "user", it.text)
             }
@@ -356,6 +393,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun comparisonCategoryFor(message: String): String? {
+        if (!Regex("\\b(compare|comparison|side[- ]by[- ]side)\\b", RegexOption.IGNORE_CASE).containsMatchIn(message)) {
+            return null
+        }
+        val categoryNames = (_categories.value.mapNotNull { it.name } + _books.value.map { it.categoryName })
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sortedByDescending { it.length }
+        return categoryNames.firstOrNull { category ->
+            Regex("\\b${Regex.escape(category)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(message)
+        } ?: if (Regex("\\bphilosophy\\b", RegexOption.IGNORE_CASE).containsMatchIn(message)) "Philosophy" else null
+    }
+
+    private fun formatComparisonReply(category: String, books: List<BookDto>): String = buildString {
+        append("Here’s a comparison of two $category books:\n\n")
+        books.forEachIndexed { index, book ->
+            val (themes, focus, bestFor) = when (book.title?.trim()?.lowercase()) {
+                "meditations" -> Triple(
+                    "Self-discipline, duty, mortality, and responding calmly to hardship.",
+                    "Practical Stoic ethics from the perspective of a Roman emperor.",
+                    "Readers seeking concise guidance for everyday conduct."
+                )
+                "the republic" -> Triple(
+                    "Justice, education, knowledge, and the ideal state.",
+                    "Political philosophy and Plato's account of a just society.",
+                    "Readers interested in ethics, politics, and how societies should be governed."
+                )
+                "beyond good and evil" -> Triple(
+                    "Inherited moral values, power, and perspective.",
+                    "Nietzsche's critique of conventional morality.",
+                    "Readers ready for a challenging and provocative argument."
+                )
+                else -> Triple(
+                    book.synopsis.take(280),
+                    "The philosophical ideas presented in the catalog synopsis.",
+                    "Readers interested in ${book.categoryName.lowercase()} and its central ideas."
+                )
+            }
+            append("**${index + 1}. ${book.title ?: "Untitled"}** by **${book.author ?: "Unknown author"}**\n")
+            append("Core themes: $themes\n")
+            append("Philosophical focus: $focus\n")
+            append("Best for: $bestFor\n\n")
+        }
+    }.trim()
+
     fun syncNow() {
         refreshAll()
         _notice.value = "Sync complete: catalog, quota, and Favorites refreshed."
@@ -367,6 +449,7 @@ data class ChatMessage(
     val text: String,
     val isError: Boolean = false,
     val toolsUsed: List<String> = emptyList(),
-    val authRequired: Boolean = false
+    val authRequired: Boolean = false,
+    val books: List<BookDto> = emptyList()
 )
 

@@ -30,8 +30,26 @@ class LumiShelfRepository(private val api: LumiShelfApi, private val localDownlo
  suspend fun removeFavorite(id: String) = checked(api.removeFavorite(id.trim()))
  suspend fun chat(message: String, history: List<AiHistoryTurn>) =
   checked(api.chat(AiChatRequest(message, history.takeLast(6))))
+ suspend fun comparisonBooks(category: String, catalog: List<BookDto>): List<BookDto> {
+  val localMatches = selectComparisonBooks(category, catalog)
+  return if (localMatches.size == 2) localMatches else selectComparisonBooks(category, fetchAllBooks())
+ }
+
+ private fun selectComparisonBooks(category: String, catalog: List<BookDto>): List<BookDto> =
+  catalog
+   .filter { it.categoryName.equals(category, ignoreCase = true) }
+   .distinctBy { it.cleanId.ifBlank { it.title.orEmpty().trim().lowercase() } }
+   .sortedWith(compareBy<BookDto> { philosophyComparisonRank(it.title) }.thenBy { it.title.orEmpty() })
+   .take(2)
+
  suspend fun read(id: String) = checked(api.read(id.trim()))
  suspend fun requestDownload(id: String) = checked(api.download(id.trim()))
+
+ private fun philosophyComparisonRank(title: String?): Int {
+  val preferredTitles = listOf("Meditations", "The Republic", "Beyond Good and Evil")
+  return preferredTitles.indexOfFirst { it.equals(title?.trim(), ignoreCase = true) }
+   .let { if (it == -1) Int.MAX_VALUE else it }
+ }
 
  val downloadedFiles get() = localDownloads.records
  suspend fun recordDownload(record: DownloadedFileRecord) = localDownloads.add(record)

@@ -19,5 +19,5 @@ annotations:
     npm_version: '11'
     static_dir: dist
   anybuild.run/provider: node-static
-  anybuild.run/version: 0.33.3
+  anybuild.run/version: 0.34.0
   wasmer.io/version: 7.5.0

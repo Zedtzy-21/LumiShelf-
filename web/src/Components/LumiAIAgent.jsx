@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Sparkles,
   X,
@@ -12,20 +12,22 @@ import {
   Loader2,
   Bot
 } from 'lucide-react';
+import { API_BASE_URL } from '../api';
+import { extractBookSaveIntent, matchBookForSave } from '../Services/bookSaveIntent';
 
 // Human-friendly labels & icons for each backend agent tool executed
 const TOOL_BADGE_MAP = {
   search_books: { label: 'Searched Catalog', Icon: Search },
   get_book_details: { label: 'Read Book Details', Icon: BookOpen },
   compare_books: { label: 'Compared Books', Icon: Scale },
-  save_book_to_favorites: { label: 'Saved to Library', Icon: Heart }
+  prepare_save_confirmation: { label: 'Found Book', Icon: Heart }
 };
 
 // 3 Starter Chips displayed when chat history is empty
 const STARTER_PROMPTS = [
   'Recommend 2 popular science books',
   'Compare two philosophy books in the library',
-  'Find a classic adventure novel and help me save it'
+  'Explore a classic adventure novel'
 ];
 
 /**
@@ -34,9 +36,12 @@ const STARTER_PROMPTS = [
  */
 export default function LumiAiWidget({
   session = null,
-  apiBaseUrl = `${import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://lumishelf-api.wasmer.app' : 'http://localhost:5000')}`,
+  apiBaseUrl = API_BASE_URL,
+  books = [],
   onLibraryUpdated,
-  onOpenAuth
+  onOpenAuth,
+  onSaveBook,
+  onReadBook
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([]);
@@ -60,6 +65,28 @@ export default function LumiAiWidget({
     }
   }, [isOpen]);
 
+  const confirmSaveBook = async (message) => {
+    const book = message.saveConfirmation;
+    if (!book?.id || message.saving || message.saved) return;
+
+    setMessages((previous) => previous.map((item) => item.id === message.id ? { ...item, saving: true } : item));
+    try {
+      const result = await onSaveBook?.(book);
+      if (!result?.success) {
+        setMessages((previous) => previous.map((item) => item.id === message.id ? { ...item, saving: false } : item));
+        return;
+      }
+      await onLibraryUpdated?.();
+      setMessages((previous) => previous.map((item) => item.id === message.id
+        ? { ...item, saving: false, saved: result.saved }
+        : item));
+    } catch (error) {
+      setMessages((previous) => previous.map((item) => item.id === message.id
+        ? { ...item, saving: false, text: `Could not save this book: ${error.message}` }
+        : item));
+    }
+  };
+
   /**
    * Sends a user message + recent chat history to POST /api/ai/chat
    */
@@ -79,6 +106,25 @@ export default function LumiAiWidget({
     setIsLoading(true);
 
     try {
+      const saveQuery = extractBookSaveIntent(trimmed);
+      if (saveQuery) {
+        const isBookReference = /^(?:it|this|that|the book|this book|that book)$/i.test(saveQuery);
+        const pendingBook = [...messages].reverse().find((item) => item.saveConfirmation)?.saveConfirmation;
+        const { book } = isBookReference
+          ? { book: pendingBook || null, matches: [] }
+          : matchBookForSave(saveQuery, books);
+        if (book) {
+          setMessages((prev) => [...prev, {
+            id: Date.now() + 1,
+            role: 'assistant',
+            text: `I found **${book.title}** by **${book.author || 'Unknown author'}**. ${book.description || `${book.title} is a catalog title ready for a Chapter 1 preview.`} Would you like to save it to your library, or read Chapter 1 first?`,
+            toolsUsed: ['prepare_save_confirmation'],
+            saveConfirmation: book
+          }]);
+          return;
+        }
+      }
+
       // Prepare concise role/text history for contextual follow-up turns
       const historyPayload = updatedMessages.slice(-10).map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
@@ -114,7 +160,8 @@ export default function LumiAiWidget({
         toolsUsed: data.toolsUsed || [],
         libraryUpdated: Boolean(data.libraryUpdated),
         authRequired: Boolean(data.authRequired),
-        awaitingConfirmation: Boolean(data.awaitingConfirmation)
+        awaitingConfirmation: Boolean(data.awaitingConfirmation),
+        saveConfirmation: data.book || data.saveConfirmation || null
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
@@ -245,9 +292,8 @@ export default function LumiAiWidget({
                 </div>
               </div>
             ) : (
-              messages.map((msg, index) => {
+              messages.map((msg) => {
                 const isUser = msg.role === 'user';
-                const isLatestMessage = index === messages.length - 1;
 
                 return (
                   <div
@@ -288,30 +334,6 @@ export default function LumiAiWidget({
                         {msg.text}
                       </div>
 
-                      {/* Smart Confirmation Pills (shown when Lumi asks to confirm saving) */}
-                      {!isUser &&
-                        msg.awaitingConfirmation &&
-                        isLatestMessage &&
-                        !isLoading && (
-                          <div className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-2.5">
-                            <button
-                              type="button"
-                              onClick={() => sendMessage('Yes, please save it.')}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-[#FFB703] px-3 py-1.5 text-[11px] font-bold text-[#13172E] transition-colors hover:bg-amber-400"
-                            >
-                              <Heart className="h-3 w-3 fill-current" />
-                              <span>Yes, Save to Library</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => sendMessage('No, thanks.')}
-                              className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-                            >
-                              No, Thanks
-                            </button>
-                          </div>
-                        )}
-
                       {/* Guest Auth Action Button (shown when Guest tries to save a book) */}
                       {!isUser && msg.authRequired && (
                         <div className="mt-3 border-t border-white/10 pt-2.5">
@@ -331,6 +353,32 @@ export default function LumiAiWidget({
                         </div>
                       )}
                     </div>
+                    {!isUser && msg.saveConfirmation && (
+                      <div className="mt-2 w-[min(88%,24rem)] rounded-2xl border border-[#FFB703]/25 bg-[#1C2242]/95 p-3.5 text-slate-100 shadow-sm">
+                        <p className="text-sm font-bold">{msg.saveConfirmation.title}</p>
+                        <p className="text-xs text-slate-400">by {msg.saveConfirmation.author || 'Unknown author'}</p>
+                        <p className="mt-2 line-clamp-4 text-xs leading-relaxed text-slate-300">{msg.saveConfirmation.description || `${msg.saveConfirmation.title} is a catalog title ready for a Chapter 1 preview.`}</p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => confirmSaveBook(msg)}
+                            disabled={msg.saving || !msg.saveConfirmation.id}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#FFB703] px-3.5 py-1.5 text-[11px] font-bold text-[#13172E] disabled:cursor-default disabled:opacity-70"
+                          >
+                            <Heart className="h-3 w-3" />
+                            {msg.saved ? 'Saved to Library ✓' : msg.saving ? 'Saving...' : 'Save to Library'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { onReadBook?.(msg.saveConfirmation); setIsOpen(false); }}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3.5 py-1.5 text-[11px] font-semibold text-slate-200"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Read Chapter 1
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })

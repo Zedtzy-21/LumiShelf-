@@ -134,6 +134,7 @@ data class ApiErrorDto(
 )
 
 data class SupabaseAuthRequest(val email: String, val password: String)
+data class SupabaseRecoveryRequest(val email: String)
 data class SupabaseUserDto(val id: String? = null, val email: String? = null)
 data class SupabaseAuthResponse(
     @SerializedName("access_token") val access_token: String? = null,

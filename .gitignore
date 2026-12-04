@@ -27,3 +27,13 @@ android/local.properties
 *.jks
 *.keystore
 *.ps1
+
+# Local documents; allow intentional public web assets.
+*.pdf
+*.PDF
+*.doc
+*.docx
+*.odt
+*.rtf
+!web/public/**/*.pdf
+!web/public/**/*.PDF
